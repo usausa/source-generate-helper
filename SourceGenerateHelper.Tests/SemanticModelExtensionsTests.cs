@@ -133,6 +133,7 @@ public sealed class SemanticModelExtensionsTests
         var (model, position, compilation) = Create();
 
         Assert.Null(model.LookupMember(position, compilation.GetTypeByMetadataName("IC")!, "A"));
+        Assert.Empty(model.LookupInstanceProperties(position, compilation.GetTypeByMetadataName("IC")!));
         Assert.Equal("ID", model.LookupMember(position, compilation.GetTypeByMetadataName("ID")!, "A")!.ContainingType.Name);
     }
 }

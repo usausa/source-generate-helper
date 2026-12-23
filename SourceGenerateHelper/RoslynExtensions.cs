@@ -1,8 +1,10 @@
 namespace SourceGenerateHelper;
 
+using System;
+
 using Microsoft.CodeAnalysis;
 
-public static class RoslynExtensions
+internal static class RoslynExtensions
 {
     public static string ToText(this Accessibility accessibility) => accessibility switch
     {

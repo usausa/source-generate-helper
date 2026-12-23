@@ -48,6 +48,31 @@ public sealed class TypedConstantExtensionsTests
 
         public enum Replaced { [Obsolete] Old = 1, New = 1 }
 
+        public enum OfSByte : sbyte { A = 1 }
+        public enum OfByte : byte { A = 1 }
+        public enum OfInt16 : short { A = 1 }
+        public enum OfUInt16 : ushort { A = 1 }
+        public enum OfUInt32 : uint { A = 1 }
+        public enum OfInt64 : long { A = 1 }
+        public enum OfUInt64 : ulong { A = 1 }
+
+        file enum LocalEnum { A }
+
+        [Val((object)OfSByte.A)] public class CSByteEnum { }
+        [Val((object)OfByte.A)] public class CByteEnum { }
+        [Val((object)OfInt16.A)] public class CInt16Enum { }
+        [Val((object)OfUInt16.A)] public class CUInt16Enum { }
+        [Val((object)OfUInt32.A)] public class CUInt32Enum { }
+        [Val((object)OfInt64.A)] public class CInt64Enum { }
+        [Val((object)OfUInt64.A)] public class CUInt64Enum { }
+        [Val((int[])null)] public class CNullArray { }
+        [Val((Type)null)] public class CNullType { }
+        [Val(new int[] { 1, (int)Missing.Value })] public class CErrorArray { }
+        [Val((object)new string[] { "a", "b" })] public class CStringArray { }
+        [Val((object)new string[] { "a", null })] public class CNullableStringArray { }
+        [Val((object)new LocalEnum[0])] public class CLocalArray { }
+        [Val(new object[] { 1, typeof(LocalEnum) })] public class CLocalElementArray { }
+
         [Val((byte)5)] public class CByte { }
         [Val((short)-5)] public class CShort { }
         [Val(Keyword.@class)] public class CKeyword { }
@@ -148,6 +173,12 @@ public sealed class TypedConstantExtensionsTests
     }
 
     [Fact]
+    public void ArrayHasNoPostfix()
+    {
+        Assert.Equal("{1, 2}", GetConstant("CArray").ToCSharpStringWithPostfix());
+    }
+
+    [Fact]
     public void PostfixForNotFiniteIsValidCSharp()
     {
         Assert.Equal("double.NaN", GetConstant("CNaN").ToCSharpStringWithPostfix());
@@ -191,6 +222,10 @@ public sealed class TypedConstantExtensionsTests
     public void NullExpression()
     {
         Assert.Equal("null", GetConstant("CNull").ToCSharpExpression());
+        Assert.Equal("null", GetConstant("CNull").ToCSharpExpression(GetSpecialType(SpecialType.System_String)));
+        Assert.Equal("null", GetConstant("CNullType").ToCSharpExpression());
+        Assert.True(TryConvert("CNullArray", GetConstant("CNullArray").Type!, out var array));
+        Assert.Equal("null", array);
     }
 
     [Fact]
@@ -269,7 +304,7 @@ public sealed class TypedConstantExtensionsTests
         "CLong", "CFloat", "CString", "CEnum", "CFlags", "CType", "CNull", "CByte", "CShort", "CKeyword", "CReplaced", "CEscape", "CNaN"
     ];
 
-    private static readonly string[] ArrayTypes = ["CArray", "CObjectArray", "CByteArray", "CEnumArray", "CEmptyArray"];
+    private static readonly string[] ArrayTypes = ["CArray", "CObjectArray", "CByteArray", "CEnumArray", "CEmptyArray", "CStringArray", "CNullableStringArray"];
 
     [Fact]
     public void ExpressionsCompile()
@@ -313,6 +348,8 @@ public sealed class TypedConstantExtensionsTests
         Assert.Equal(1, number);
         Assert.True(GetConstant("CEnum").TryGetValue<MirrorSample>(out var mirror));
         Assert.Equal(MirrorSample.B, mirror);
+        Assert.True(GetConstant("CEnum").TryGetValue<MirrorSample?>(out var nullable));
+        Assert.Equal(MirrorSample.B, nullable);
     }
 
     [Fact]
@@ -323,6 +360,7 @@ public sealed class TypedConstantExtensionsTests
         Assert.False(GetConstant("CNull").TryGetValue<object>(out _));
         Assert.False(GetConstant("CArray").TryGetValue<int[]>(out _));
         Assert.False(GetConstant("CError").TryGetValue<int>(out _));
+        Assert.False(GetConstant("CString").TryGetValue<MirrorSample>(out _));
     }
 
     [Fact]
@@ -332,6 +370,22 @@ public sealed class TypedConstantExtensionsTests
         Assert.Equal([1, 2], values);
         Assert.True(GetConstant("CEmptyArray").TryGetValues<int>(out var empty));
         Assert.Empty(empty);
+        Assert.True(GetConstant("CEnumArray").TryGetValues<MirrorSample?>(out var enums));
+        Assert.Equal([MirrorSample.B], enums);
+    }
+
+    [Theory]
+    [InlineData("CSByteEnum")]
+    [InlineData("CByteEnum")]
+    [InlineData("CInt16Enum")]
+    [InlineData("CUInt16Enum")]
+    [InlineData("CUInt32Enum")]
+    [InlineData("CInt64Enum")]
+    [InlineData("CUInt64Enum")]
+    public void EnumOfOtherUnderlyingTypeIsReadAsEnum(string typeName)
+    {
+        Assert.True(GetConstant(typeName).TryGetValue<MirrorSample>(out var value));
+        Assert.Equal(MirrorSample.B, value);
     }
 
     [Fact]
@@ -349,6 +403,10 @@ public sealed class TypedConstantExtensionsTests
         Assert.False(GetConstant("CObjectArray").TryGetValues<string>(out _));
         Assert.False(GetConstant("CInt").TryGetValues<int>(out _));
         Assert.False(GetConstant("CNull").TryGetValues<int>(out _));
+        Assert.Equal(TypedConstantKind.Array, GetConstant("CNullArray").Kind);
+        Assert.False(GetConstant("CNullArray").TryGetValues<int>(out _));
+        Assert.Equal(TypedConstantKind.Error, GetConstant("CErrorArray").Values[1].Kind);
+        Assert.False(GetConstant("CErrorArray").TryGetValues<int>(out _));
     }
 
     // ------------------------------------------------------------
@@ -391,6 +449,27 @@ public sealed class TypedConstantExtensionsTests
         Assert.True(TryConvert("CObjectArray", Compilation.CreateArrayTypeSymbol(GetSpecialType(SpecialType.System_Object)), out var objects));
         Assert.Equal("new object?[] { (byte)1, \"x\", null, typeof(int), global::Sample.A }", objects);
         Assert.False(TryConvert("CArray", Compilation.CreateArrayTypeSymbol(GetSpecialType(SpecialType.System_String)), out _));
+    }
+
+    [Fact]
+    public void ElementTypeIsNullableWhenArrayHasNull()
+    {
+        var target = GetSpecialType(SpecialType.System_Object);
+
+        Assert.True(TryConvert("CStringArray", target, out var strings));
+        Assert.Equal("new string[] { \"a\", \"b\" }", strings);
+        Assert.True(TryConvert("CNullableStringArray", target, out var nullableStrings));
+        Assert.Equal("new string?[] { \"a\", null }", nullableStrings);
+    }
+
+    [Fact]
+    public void ArrayOfTypeOrElementWithoutNameIsRefused()
+    {
+        var target = GetSpecialType(SpecialType.System_Object);
+
+        Assert.False(TryConvert("CLocalArray", target, out _));
+        Assert.False(TryConvert("CLocalElementArray", target, out _));
+        Assert.False(TryConvert("CErrorArray", target, out _));
     }
 
     [Fact]

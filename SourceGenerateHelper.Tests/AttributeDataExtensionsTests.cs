@@ -31,6 +31,7 @@ public sealed class AttributeDataExtensionsTests
         [Test] public class Empty { }
         [Test(5)] public class Incomplete { }
         [Test(Mode.Missing)] public class ErrorArgument { }
+        [Test((Mode)Missing.Value)] public class ErrorCast { }
         [Test(Mode = Mode.Missing)] public class ErrorNamed { }
         [Test(Number = 1, Number = 2)] public class Duplicate { }
         [Test(Name = null)] public class NullNamed { }
@@ -75,6 +76,9 @@ public sealed class AttributeDataExtensionsTests
     {
         Assert.False(GetAttribute("ErrorArgument").TryGetConstructorArgument(0, out _));
         Assert.False(GetAttribute("ErrorArgument").TryGetConstructorArgument<Mode>(0, out _));
+        Assert.Equal(TypedConstantKind.Error, Assert.Single(GetAttribute("ErrorCast").ConstructorArguments).Kind);
+        Assert.False(GetAttribute("ErrorCast").TryGetConstructorArgument(0, out _));
+        Assert.False(GetAttribute("ErrorCast").TryGetConstructorArgument<Mode>(0, out _));
     }
 
     // ------------------------------------------------------------
@@ -97,6 +101,8 @@ public sealed class AttributeDataExtensionsTests
     {
         Assert.True(GetAttribute("Full").TryGetNamedArgument<Mode>("Mode", out var mode));
         Assert.Equal(Mode.B, mode);
+        Assert.True(GetAttribute("Full").TryGetNamedArgument<Mode?>("Mode", out var nullable));
+        Assert.Equal(Mode.B, nullable);
         Assert.True(GetAttribute("Full").TryGetNamedArgument<int>("Mode", out var number));
         Assert.Equal(1, number);
     }

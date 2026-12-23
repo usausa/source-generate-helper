@@ -80,4 +80,12 @@ public sealed class SyntaxExtensionsTests
         // Act & Assert
         Assert.Equal("Outer.Mid.Inner", syntax.GetNamespace());
     }
+
+    [Fact]
+    public void NestedTypeHasNamespaceOfContainingType()
+    {
+        var syntax = GetFirstType("namespace Foo { class C { class D { } } }");
+
+        Assert.Equal("Foo", syntax.DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Single().GetNamespace());
+    }
 }

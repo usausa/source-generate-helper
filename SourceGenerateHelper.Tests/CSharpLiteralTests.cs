@@ -57,6 +57,7 @@ public sealed class CSharpLiteralTests
         Assert.Equal("double.PositiveInfinity", CSharpLiteral.Format(Double.PositiveInfinity));
         Assert.Equal("double.NegativeInfinity", CSharpLiteral.Format(Double.NegativeInfinity));
         Assert.Equal("float.NaN", CSharpLiteral.Format(Single.NaN));
+        Assert.Equal("float.PositiveInfinity", CSharpLiteral.Format(Single.PositiveInfinity));
         Assert.Equal("float.NegativeInfinity", CSharpLiteral.Format(Single.NegativeInfinity));
     }
 
@@ -154,7 +155,22 @@ public sealed class CSharpLiteralTests
 
         public enum OnlyObsolete { [Obsolete] Old = 1 }
 
+        public enum Tried { [System.Diagnostics.CodeAnalysis.Experimental("TST001")] Trial = 1, Stable = 1 }
+
+        public enum OnlyExperimental { [System.Diagnostics.CodeAnalysis.Experimental("TST001")] Trial = 1 }
+
         public enum Wide : long { Big = 1L << 40 }
+
+        public enum OfSByte : sbyte { A = 1 }
+        public enum OfByte : byte { A = 1 }
+        public enum OfInt16 : short { A = 1 }
+        public enum OfUInt16 : ushort { A = 1 }
+        public enum OfInt32 : int { A = 1 }
+        public enum OfUInt32 : uint { A = 1 }
+        public enum OfInt64 : long { A = 1 }
+        public enum OfUInt64 : ulong { A = 1 }
+
+        file enum Local { A = 1 }
         """;
 
     private static ITypeSymbol GetType(string name) =>
@@ -181,10 +197,47 @@ public sealed class CSharpLiteralTests
     }
 
     [Fact]
+    public void EnumOfEachUnderlyingTypeCompiles()
+    {
+        object[] members = [(sbyte)1, (byte)1, (short)1, (ushort)1, 1, 1u, 1L, 1uL];
+        object[] others = [(sbyte)-2, (byte)2, (short)-2, (ushort)2, -2, 2u, -2L, 2uL];
+        var compilation = TestCompilation.Create(EnumSource);
+
+        var expressions = members.Concat(others)
+            .Select(x => CSharpLiteral.FormatEnum(compilation.GetTypeByMetadataName("Of" + x.GetType().Name)!, x))
+            .ToList();
+
+        Assert.Equal(
+            [
+                "global::OfSByte.A", "global::OfByte.A", "global::OfInt16.A", "global::OfUInt16.A", "global::OfInt32.A", "global::OfUInt32.A", "global::OfInt64.A", "global::OfUInt64.A",
+                "(global::OfSByte)(-2)", "(global::OfByte)(2)", "(global::OfInt16)(-2)", "(global::OfUInt16)(2)", "(global::OfInt32)(-2)", "(global::OfUInt32)(2u)", "(global::OfInt64)(-2L)", "(global::OfUInt64)(2uL)"
+            ],
+            expressions);
+        Assert.Empty(TestCompilation.GetProblems(TestCompilation.AddSource(compilation, $"public static class Values {{ public static object[] Get() => [{String.Join(", ", expressions)}]; }}")));
+    }
+
+    [Fact]
+    public void EnumWithoutNameIsNull()
+    {
+        var compilation = TestCompilation.Create(EnumSource);
+        var local = compilation.Assembly.GlobalNamespace.GetTypeMembersRecursive(static x => x.Name == "Local").Single();
+
+        Assert.Null(CSharpLiteral.FormatEnum(local, 1));
+        Assert.Null(CSharpLiteral.FormatEnum(compilation.GetSpecialType(SpecialType.System_Int32), 1));
+    }
+
+    [Fact]
     public void ObsoleteMemberIsPassedOver()
     {
         Assert.Equal("global::Replaced.New", CSharpLiteral.FormatEnum(GetType("Replaced"), 1));
         Assert.Equal("(global::OnlyObsolete)(1)", CSharpLiteral.FormatEnum(GetType("OnlyObsolete"), 1));
+    }
+
+    [Fact]
+    public void ExperimentalMemberIsPassedOver()
+    {
+        Assert.Equal("global::Tried.Stable", CSharpLiteral.FormatEnum(GetType("Tried"), 1));
+        Assert.Equal("(global::OnlyExperimental)(1)", CSharpLiteral.FormatEnum(GetType("OnlyExperimental"), 1));
     }
 
     [Fact]
@@ -205,6 +258,8 @@ public sealed class CSharpLiteralTests
             CSharpLiteral.FormatEnum(compilation.GetTypeByMetadataName("Negative")!, -2),
             CSharpLiteral.FormatEnum(compilation.GetTypeByMetadataName("Replaced")!, 1),
             CSharpLiteral.FormatEnum(compilation.GetTypeByMetadataName("OnlyObsolete")!, 1),
+            CSharpLiteral.FormatEnum(compilation.GetTypeByMetadataName("Tried")!, 1),
+            CSharpLiteral.FormatEnum(compilation.GetTypeByMetadataName("OnlyExperimental")!, 1),
             CSharpLiteral.FormatEnum(compilation.GetTypeByMetadataName("Wide")!, 3L)
         };
         var source = $"public static class Values {{ public static object[] Get() => [{String.Join(", ", expressions)}]; }}";

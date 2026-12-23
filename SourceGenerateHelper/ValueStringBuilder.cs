@@ -1,8 +1,9 @@
 namespace SourceGenerateHelper;
 
+using System;
 using System.Buffers;
 
-public ref struct ValueStringBuilder
+internal ref struct ValueStringBuilder
 {
     private char[]? arrayFromPool;
     private Span<char> span;

@@ -1,10 +1,13 @@
 namespace SourceGenerateHelper;
 
+using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 
 using Microsoft.CodeAnalysis;
 
-public sealed record Result<TValue>(TValue Value, EquatableArray<DiagnosticInfo> Diagnostics)
+internal sealed record Result<TValue>(TValue Value, EquatableArray<DiagnosticInfo> Diagnostics)
     where TValue : IEquatable<TValue>
 {
     public bool HasDiagnostics => Diagnostics.Count > 0;
@@ -32,7 +35,7 @@ public sealed record Result<TValue>(TValue Value, EquatableArray<DiagnosticInfo>
     public bool HasValue { get; init; } = Value is not null;
 }
 
-public static class Results
+internal static class Results
 {
     public static Result<TValue> Success<TValue>(TValue value)
         where TValue : IEquatable<TValue>

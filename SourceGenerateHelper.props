@@ -1,0 +1,9 @@
+<Project>
+
+  <ItemGroup>
+    <Compile Update="@(Compile)">
+      <Visible Condition="'%(NuGetPackageId)' == 'SourceGenerateHelper'">false</Visible>
+    </Compile>
+  </ItemGroup>
+
+</Project>

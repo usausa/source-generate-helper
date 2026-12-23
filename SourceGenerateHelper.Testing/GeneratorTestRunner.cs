@@ -14,20 +14,12 @@ using Microsoft.CodeAnalysis.Text;
 
 public sealed class GeneratorTestRunner
 {
-    private static readonly Lazy<bool> DependenciesLoaded = new(static () =>
-    {
-        var directory = Path.GetDirectoryName(typeof(GeneratorTestRunner).Assembly.Location);
-        if (directory is not null)
-        {
-            var helper = Path.Combine(directory, "SourceGenerateHelper.dll");
-            if (File.Exists(helper))
-            {
-                Assembly.LoadFrom(helper);
-            }
-        }
-
-        return true;
-    });
+    private static readonly Lazy<Dictionary<string, MetadataReference>> PlatformReferences = new(static () =>
+        ((AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string) ?? string.Empty)
+            .Split(Path.PathSeparator)
+            .Where(static x => x.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(static x => x, static x => (MetadataReference)MetadataReference.CreateFromFile(x), StringComparer.OrdinalIgnoreCase));
 
     private readonly List<IIncrementalGenerator> generators = [];
 
@@ -39,13 +31,15 @@ public sealed class GeneratorTestRunner
 
     private readonly List<AdditionalText> additionalTexts = [];
 
-    private LanguageVersion languageVersion = LanguageVersion.Preview;
+    private LanguageVersion languageVersion = LanguageVersion.CSharp14;
 
     private string assemblyName = "GeneratorTestAssembly";
 
     private NullableContextOptions nullableContextOptions = NullableContextOptions.Enable;
 
     private OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary;
+
+    private bool allowUnsafe;
 
     private bool verifyCompiles;
 
@@ -122,6 +116,12 @@ public sealed class GeneratorTestRunner
         return this;
     }
 
+    public GeneratorTestRunner WithAllowUnsafe(bool enabled = true)
+    {
+        allowUnsafe = enabled;
+        return this;
+    }
+
     public GeneratorTestRunner VerifyCompiles(bool enabled = true)
     {
         verifyCompiles = enabled;
@@ -143,20 +143,26 @@ public sealed class GeneratorTestRunner
         var (driver, compilation) = CreateDriver(source);
 
         var updated = driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out _);
-        var runResult = updated.GetRunResult();
+        var runResult = GetRunResult(updated);
 
         var generated = new Dictionary<string, string>(StringComparer.Ordinal);
         var all = new StringBuilder();
         foreach (var generatedSource in runResult.Results.SelectMany(static x => x.GeneratedSources))
         {
             var text = generatedSource.SourceText.ToString();
-            generated[generatedSource.HintName] = text;
+            if (!generated.TryAdd(generatedSource.HintName, text) && (generated[generatedSource.HintName] != text))
+            {
+                throw new InvalidOperationException($"Different sources are generated with the same hint name '{generatedSource.HintName}'.");
+            }
+
             all.Append(text).AppendLine();
         }
 
-        var compilationErrors = outputCompilation.GetDiagnostics()
-            .Where(static x => x.Severity == DiagnosticSeverity.Error)
-            .ToList();
+        var compilationErrors = CollectErrors(outputCompilation.GetDiagnostics());
+        if (compilationErrors.Count == 0)
+        {
+            compilationErrors = CollectErrors(outputCompilation.Emit(Stream.Null).Diagnostics);
+        }
 
         if (verifyCompiles &&
             !runResult.Diagnostics.Any(static x => x.Severity == DiagnosticSeverity.Error) &&
@@ -178,11 +184,11 @@ public sealed class GeneratorTestRunner
         var (driver, compilation) = CreateDriver(source);
 
         driver = driver.RunGenerators(compilation);
-        var first = driver.GetRunResult();
+        var first = GetRunResult(driver);
 
-        var added = CSharpSyntaxTree.ParseText(addedSource, new CSharpParseOptions(languageVersion));
+        var added = CSharpSyntaxTree.ParseText(addedSource, new CSharpParseOptions(languageVersion), "Added.cs");
         driver = driver.RunGenerators(compilation.AddSyntaxTrees(added));
-        var second = driver.GetRunResult();
+        var second = GetRunResult(driver);
 
         return new IncrementalRunResult(
             first,
@@ -202,12 +208,12 @@ public sealed class GeneratorTestRunner
         var (driver, compilation) = CreateDriver(source);
 
         driver = driver.RunGenerators(compilation);
-        var first = driver.GetRunResult();
+        var first = GetRunResult(driver);
 
         var tree = compilation.SyntaxTrees.First();
         var edited = tree.WithChangedText(SourceText.From(editedSource, Encoding.UTF8));
         driver = driver.RunGenerators(compilation.ReplaceSyntaxTree(tree, edited));
-        var second = driver.GetRunResult();
+        var second = GetRunResult(driver);
 
         return new IncrementalRunResult(
             first,
@@ -219,14 +225,12 @@ public sealed class GeneratorTestRunner
 
     public (GeneratorDriver Driver, Compilation Compilation) CreateDriver(string source)
     {
-        _ = DependenciesLoaded.Value;
-
         var parseOptions = new CSharpParseOptions(languageVersion);
         var compilation = CSharpCompilation.Create(
             assemblyName: assemblyName,
-            syntaxTrees: [CSharpSyntaxTree.ParseText(source, parseOptions)],
+            syntaxTrees: [CSharpSyntaxTree.ParseText(source, parseOptions, "Source.cs")],
             references: BuildReferences(),
-            options: new CSharpCompilationOptions(outputKind, nullableContextOptions: nullableContextOptions));
+            options: new CSharpCompilationOptions(outputKind, allowUnsafe: allowUnsafe, nullableContextOptions: nullableContextOptions, warningLevel: 9999));
 
         var driver = CSharpGeneratorDriver.Create(
             generators: generators.Select(static x => x.AsSourceGenerator()).ToImmutableArray(),
@@ -242,7 +246,7 @@ public sealed class GeneratorTestRunner
     // Results
     // ------------------------------------------------------------
 
-    public string GetGeneratedSource(string source) => Run(source).FirstGeneratedSource;
+    public string GetGeneratedSource(string source) => Run(source).SingleGeneratedSource;
 
     public IReadOnlyList<Diagnostic> GetDiagnostics(string source) => Run(source).Diagnostics(diagnosticPrefixes);
 
@@ -257,6 +261,23 @@ public sealed class GeneratorTestRunner
     // ------------------------------------------------------------
     // Helper
     // ------------------------------------------------------------
+
+    private static GeneratorDriverRunResult GetRunResult(GeneratorDriver driver)
+    {
+        var result = driver.GetRunResult();
+        foreach (var generatorResult in result.Results)
+        {
+            if (generatorResult.Exception is { } exception)
+            {
+                throw new InvalidOperationException($"Generator '{generatorResult.Generator.GetGeneratorType().Name}' threw an exception: {exception.Message}", exception);
+            }
+        }
+
+        return result;
+    }
+
+    private static List<Diagnostic> CollectErrors(ImmutableArray<Diagnostic> diagnostics) =>
+        diagnostics.Where(static x => x.Severity == DiagnosticSeverity.Error).ToList();
 
     private static string CollectGeneratedText(GeneratorDriverRunResult result)
     {
@@ -276,34 +297,14 @@ public sealed class GeneratorTestRunner
             .SelectMany(static x => x.Outputs)
             .Select(static x => x.Reason).ToList();
 
-    private List<MetadataReference> BuildReferences()
+    private IEnumerable<MetadataReference> BuildReferences()
     {
-        var references = new List<MetadataReference>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trusted)
-        {
-            // ReSharper disable once LoopCanBeConvertedToQuery
-            foreach (var path in trusted.Split(Path.PathSeparator))
-            {
-                if (!String.IsNullOrEmpty(path) &&
-                    path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
-                    seen.Add(path))
-                {
-                    references.Add(MetadataReference.CreateFromFile(path));
-                }
-            }
-        }
-
-        foreach (var assembly in referenceAssemblies)
-        {
-            if (!String.IsNullOrEmpty(assembly.Location) && seen.Add(assembly.Location))
-            {
-                references.Add(MetadataReference.CreateFromFile(assembly.Location));
-            }
-        }
-
-        return references;
+        var platformReferences = PlatformReferences.Value;
+        return platformReferences.Values.Concat(referenceAssemblies
+            .Select(static x => x.Location)
+            .Where(x => !String.IsNullOrEmpty(x) && !platformReferences.ContainsKey(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(static x => MetadataReference.CreateFromFile(x)));
     }
 
     private static string BuildCompileFailureMessage(IEnumerable<Diagnostic> errors)

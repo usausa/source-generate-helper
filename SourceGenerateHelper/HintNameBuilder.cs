@@ -1,10 +1,11 @@
 namespace SourceGenerateHelper;
 
+using System;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
 
-public static class HintNameBuilder
+internal static class HintNameBuilder
 {
     public const string DefaultExtension = ".g.cs";
 

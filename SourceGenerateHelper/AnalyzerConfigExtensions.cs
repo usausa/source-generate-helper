@@ -1,17 +1,21 @@
 namespace SourceGenerateHelper;
 
+using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 
 using Microsoft.CodeAnalysis.Diagnostics;
 
-public static class AnalyzerConfigExtensions
+internal static class AnalyzerConfigExtensions
 {
-    public static T GetValue<T>(this AnalyzerConfigOptions options, string key)
+    private static readonly CultureInfo Culture = new(String.Empty) { NumberFormat = { NumberGroupSeparator = String.Empty } };
+
+    public static T? GetBuildProperty<T>(this AnalyzerConfigOptions options, string key)
     {
         if (!options.TryGetValue($"build_property.{key}", out var value))
         {
-            return default!;
+            return default;
         }
 
         if (typeof(T) == typeof(string))
@@ -21,7 +25,7 @@ public static class AnalyzerConfigExtensions
 
         if (String.IsNullOrEmpty(value))
         {
-            return default!;
+            return default;
         }
 
         try
@@ -34,11 +38,11 @@ public static class AnalyzerConfigExtensions
         }
     }
 
-    public static bool TryGetValue<T>(this AnalyzerConfigOptions options, string key, out T value)
+    public static bool TryGetBuildProperty<T>(this AnalyzerConfigOptions options, string key, [MaybeNullWhen(false)] out T value)
     {
         if (!options.TryGetValue($"build_property.{key}", out var raw))
         {
-            value = default!;
+            value = default;
             return false;
         }
 
@@ -50,7 +54,7 @@ public static class AnalyzerConfigExtensions
 
         if (String.IsNullOrEmpty(raw))
         {
-            value = default!;
+            value = default;
             return false;
         }
 
@@ -61,15 +65,15 @@ public static class AnalyzerConfigExtensions
         }
         catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException or ArgumentException)
         {
-            value = default!;
+            value = default;
             return false;
         }
     }
 
-    public static bool TryGetValue<T>(this AnalyzerConfigOptions options, string key, out T value, out string? invalidValue)
+    public static bool TryGetBuildProperty<T>(this AnalyzerConfigOptions options, string key, [MaybeNullWhen(false)] out T value, out string? invalidValue)
     {
         invalidValue = null;
-        if (options.TryGetValue(key, out value))
+        if (options.TryGetBuildProperty(key, out value))
         {
             return true;
         }
@@ -86,10 +90,25 @@ public static class AnalyzerConfigExtensions
 
     private static T ConvertValue<T>(string value)
     {
-        var targetType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-        var converted = targetType.IsEnum
-            ? Enum.Parse(targetType, value, ignoreCase: true)
-            : Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture);
-        return (T)converted;
+        if (typeof(T) == typeof(bool))
+        {
+            var flag = Boolean.Parse(value);
+            return Unsafe.As<bool, T>(ref flag);
+        }
+
+        var type = typeof(T).IsEnum ? typeof(T) : Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        if (!type.IsEnum)
+        {
+            return (T)Convert.ChangeType(value, type, Culture);
+        }
+
+        var parsed = Enum.Parse(type, value, ignoreCase: true);
+        if (((value.IndexOf(',') >= 0) || (!Char.IsLetter(value[0]) && !Enum.IsDefined(type, parsed))) &&
+            !type.IsDefined(typeof(FlagsAttribute), false))
+        {
+            throw new FormatException($"'{value}' is not a member of '{type}'.");
+        }
+
+        return (T)parsed;
     }
 }

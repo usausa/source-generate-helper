@@ -25,6 +25,8 @@ public sealed class PartialMemberExtensionsTests
                 public static partial void Modifiers(this string s, scoped ref int a, ref readonly int b, out int c, params int[] d);
                 public static partial void ParamsCollection(params List<int> values);
                 public static partial T Generic<T, U>(T value, U other) where T : class?, IComparable<T> where U : struct;
+                public static partial void Unconstrained<T>(T value);
+                public static partial void Reference<T>() where T : class;
                 public static partial void Unmanaged<T>() where T : unmanaged;
                 public static partial void NotNull<T>() where T : notnull, new();
                 public static partial void RefStruct<T>() where T : allows ref struct;
@@ -39,6 +41,7 @@ public sealed class PartialMemberExtensionsTests
             {
                 public virtual void Virtual() { }
                 public virtual void Generic<T>() where T : class { }
+                public virtual void Constrained<T>() where T : IDisposable { }
                 public int Hidden() => 0;
             }
 
@@ -46,6 +49,7 @@ public sealed class PartialMemberExtensionsTests
             {
                 public override partial void Virtual();
                 public override partial void Generic<T>() where T : class;
+                public override partial void Constrained<T>();
                 public new partial int Hidden();
                 public virtual partial void NewVirtual();
                 public sealed override partial string ToString();
@@ -101,12 +105,9 @@ public sealed class PartialMemberExtensionsTests
 
     private static string BuildImplementations(Compilation compilation)
     {
-        static IEnumerable<INamedTypeSymbol> WithNested(INamedTypeSymbol type) =>
-            [type, .. type.GetTypeMembers().SelectMany(WithNested)];
-
         var builder = new StringBuilder();
         builder.AppendLine("#nullable enable");
-        foreach (var type in compilation.Assembly.GlobalNamespace.GetTypeMembersRecursive().SelectMany(WithNested))
+        foreach (var type in compilation.Assembly.GlobalNamespace.GetTypeMembersRecursive())
         {
             var members = type.GetMembers().Where(IsDefinitionToImplement).ToList();
             if (members.Count == 0)
@@ -195,10 +196,13 @@ public sealed class PartialMemberExtensionsTests
     [InlineData("Methods", "RefReadOnlyReturn", "public static partial ref readonly int RefReadOnlyReturn(in int x)")]
     [InlineData("Methods", "Modifiers", "public static partial void Modifiers(this string s, scoped ref int a, ref readonly int b, out int c, params int[] d)")]
     [InlineData("Methods", "Generic", "public static partial T Generic<T, U>(T value, U other) where T : class?, global::System.IComparable<T> where U : struct")]
+    [InlineData("Methods", "Unconstrained", "public static partial void Unconstrained<T>(T value)")]
+    [InlineData("Methods", "Reference", "public static partial void Reference<T>() where T : class")]
     [InlineData("Methods", "Keyword", "public static partial void Keyword(int @event, string @class)")]
     [InlineData("Methods", "Tuple", "public static partial (int A, string? B) Tuple((int X, int Y) value)")]
     [InlineData("Methods", "Defaults", "public static partial void Defaults(int x, string? s)")]
     [InlineData("Instance", "Generic", "public override partial void Generic<T>() where T : class")]
+    [InlineData("Instance", "Constrained", "public override partial void Constrained<T>()")]
     [InlineData("Properties", "Required", "public required partial string Required")]
     [InlineData("Properties", "this[]", "public partial int this[int index]")]
     [InlineData("Properties", "class", "public partial string @class")]

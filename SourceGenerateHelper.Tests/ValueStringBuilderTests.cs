@@ -70,6 +70,28 @@ public sealed class ValueStringBuilderTests
     }
 
     [Fact]
+    public void ContentIsKeptWhileGrowing()
+    {
+        Span<char> buffer = stackalloc char[1];
+        var builder = new ValueStringBuilder(buffer);
+        var expected = string.Empty;
+
+        for (var i = 0; i < 100; i++)
+        {
+            var text = new string((char)('a' + (i % 26)), i % 7);
+            builder.Append('-');
+            builder.Append(text);
+            builder.Append(text.AsSpan());
+            expected += "-" + text + text;
+        }
+
+        var result = builder.ToString();
+        builder.Dispose();
+
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
     public void ToTrimStringTrimsWhitespace()
     {
         // Arrange

@@ -1,44 +1,50 @@
 namespace SourceGenerateHelper;
 
-using Microsoft.CodeAnalysis;
+using System;
+using System.Collections.Generic;
+using System.Linq;
 
-public static class SymbolExtensions
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+internal static class SymbolExtensions
 {
     // ------------------------------------------------------------
     // Namespace
     // ------------------------------------------------------------
 
-    public static IEnumerable<INamedTypeSymbol> GetTypeMembersRecursive(this INamespaceSymbol namespaceSymbol)
-    {
-        foreach (var typeSymbol in namespaceSymbol.GetTypeMembers())
-        {
-            yield return typeSymbol;
-        }
-
-        foreach (var nestedNamespace in namespaceSymbol.GetNamespaceMembers())
-        {
-            foreach (var typeSymbol in nestedNamespace.GetTypeMembersRecursive())
-            {
-                yield return typeSymbol;
-            }
-        }
-    }
+    public static IEnumerable<INamedTypeSymbol> GetTypeMembersRecursive(this INamespaceSymbol namespaceSymbol) =>
+        namespaceSymbol.GetTypeMembersRecursive(static _ => true);
 
     public static IEnumerable<INamedTypeSymbol> GetTypeMembersRecursive(this INamespaceSymbol namespaceSymbol, Func<INamedTypeSymbol, bool> predicate)
     {
-        foreach (var typeSymbol in namespaceSymbol.GetTypeMembers())
+        var types = new List<INamedTypeSymbol>();
+        CollectTypeMembers(namespaceSymbol, predicate, types);
+        return types;
+    }
+
+    private static void CollectTypeMembers(INamespaceOrTypeSymbol container, Func<INamedTypeSymbol, bool> predicate, List<INamedTypeSymbol> types)
+    {
+        foreach (var type in container.GetTypeMembers())
         {
-            if (predicate(typeSymbol))
+            if (type.TypeKind == TypeKind.Extension)
             {
-                yield return typeSymbol;
+                continue;
             }
+
+            if (predicate(type))
+            {
+                types.Add(type);
+            }
+
+            CollectTypeMembers(type, predicate, types);
         }
 
-        foreach (var nestedNamespace in namespaceSymbol.GetNamespaceMembers())
+        if (container is INamespaceSymbol namespaceSymbol)
         {
-            foreach (var typeSymbol in nestedNamespace.GetTypeMembersRecursive(predicate))
+            foreach (var nestedNamespace in namespaceSymbol.GetNamespaceMembers())
             {
-                yield return typeSymbol;
+                CollectTypeMembers(nestedNamespace, predicate, types);
             }
         }
     }
@@ -47,29 +53,30 @@ public static class SymbolExtensions
     // Type
     // ------------------------------------------------------------
 
-    public static string GetClassName(this INamedTypeSymbol symbol) =>
+    public static string GetDeclarationName(this INamedTypeSymbol symbol) =>
         symbol.Arity > 0
-            ? $"{CSharpIdentifier.EscapeTypeName(symbol.Name)}<{String.Join(", ", symbol.TypeArguments.Select(static x => CSharpIdentifier.EscapeTypeName(x.Name)))}>"
+            ? $"{CSharpIdentifier.EscapeTypeName(symbol.Name)}<{String.Join(", ", symbol.TypeParameters.Select(static x => CSharpIdentifier.EscapeTypeName(x.Name)))}>"
             : CSharpIdentifier.EscapeTypeName(symbol.Name);
 
     public static bool IsGenericType(this ITypeSymbol symbol) =>
         symbol is INamedTypeSymbol { IsGenericType: true } or ITypeParameterSymbol;
 
     public static string GetDeclarationKeyword(this INamedTypeSymbol symbol) =>
-        symbol switch
+        symbol.TypeKind switch
         {
-            { TypeKind: TypeKind.Interface } => "interface",
-            { IsRecord: true, IsValueType: true } => "record struct",
-            { IsRecord: true } => "record",
-            { IsValueType: true } => "struct",
-            _ => "class"
+            TypeKind.Interface => "interface",
+            TypeKind.Struct or TypeKind.Enum => symbol.IsRecord ? "record struct" : IsUnionDeclaration(symbol) ? "union" : "struct",
+            _ => symbol.IsRecord ? "record" : "class"
         };
+
+    private static bool IsUnionDeclaration(INamedTypeSymbol symbol) =>
+        symbol.IsUnion && symbol.DeclaringSyntaxReferences.Any(static x => x.GetSyntax() is UnionDeclarationSyntax);
 
     // Every part repeats the variance of the type parameters (CS1067)
     public static string GetPartialDeclaration(this INamedTypeSymbol symbol) =>
         symbol.Arity > 0
             ? $"partial {symbol.GetDeclarationKeyword()} {CSharpIdentifier.EscapeTypeName(symbol.Name)}<{String.Join(", ", symbol.TypeParameters.Select(static x => GetVarianceKeyword(x.Variance) + CSharpIdentifier.EscapeTypeName(x.Name)))}>"
-            : "partial " + symbol.GetDeclarationKeyword() + " " + symbol.GetClassName();
+            : "partial " + symbol.GetDeclarationKeyword() + " " + CSharpIdentifier.EscapeTypeName(symbol.Name);
 
     public static IReadOnlyList<INamedTypeSymbol> GetContainingTypes(this INamedTypeSymbol symbol)
     {
@@ -116,16 +123,20 @@ public static class SymbolExtensions
         return EndsWithNamespace(fullyQualifiedMetadataName, end, current.ContainingNamespace);
     }
 
-    public static bool CanBeNamedInOtherFile(this ITypeSymbol type)
+    public static bool CanBeNamedWithin(this ITypeSymbol type, ISymbol within, Compilation compilation) =>
+        type.HasGlobalName() && compilation.IsSymbolAccessibleWithin(type, within);
+
+    internal static bool HasGlobalName(this ITypeSymbol type)
     {
         switch (type)
         {
             case IArrayTypeSymbol array:
-                return array.ElementType.CanBeNamedInOtherFile();
+                return array.ElementType.HasGlobalName();
             case INamedTypeSymbol named:
                 for (var current = named; current is not null; current = current.ContainingType)
                 {
-                    if ((current.TypeKind == TypeKind.Error) || current.IsFileLocal)
+                    if ((current.TypeKind == TypeKind.Error) || !current.CanBeReferencedByName ||
+                        current.MetadataName.StartsWith("<", StringComparison.Ordinal))
                     {
                         return false;
                     }
@@ -134,7 +145,7 @@ public static class SymbolExtensions
                     {
                         foreach (var argument in current.TypeArguments)
                         {
-                            if (!argument.CanBeNamedInOtherFile())
+                            if (!argument.HasGlobalName())
                             {
                                 return false;
                             }
@@ -150,7 +161,12 @@ public static class SymbolExtensions
 
     // typeof refuses dynamic and a nullable reference type at its top level
     public static string ToTypeOfName(this ITypeSymbol type) =>
-        type.TypeKind == TypeKind.Dynamic ? "object" : type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        type switch
+        {
+            { TypeKind: TypeKind.Dynamic } => "object",
+            INamedTypeSymbol { IsUnboundGenericType: true, OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } => "global::System.Nullable<>",
+            _ => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+        };
 
     // ------------------------------------------------------------
     // Nullable
@@ -203,55 +219,16 @@ public static class SymbolExtensions
 
     public static bool InheritsFrom(this ITypeSymbol typeSymbol, string baseTypeFullName)
     {
-        var byName = (baseTypeFullName.IndexOf('.') >= 0) && (baseTypeFullName.IndexOf('<') < 0) &&
-                     !baseTypeFullName.StartsWith("global::", StringComparison.Ordinal);
+        var name = RemoveGlobalPrefix(baseTypeFullName);
+        var constructed = name.IndexOf('<') >= 0;
+        var qualified = name.IndexOf('.') >= 0;
         for (var current = typeSymbol; current is not null; current = current.BaseType)
         {
-            if (byName
-                ? HasFullName(current, baseTypeFullName)
-                : (current.ToDisplayString() == baseTypeFullName) ||
-                  (current.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == $"global::{baseTypeFullName}"))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    // ------------------------------------------------------------
-    // Assignable
-    // ------------------------------------------------------------
-
-    public static bool IsAssignableTo(this ITypeSymbol sourceType, ITypeSymbol targetType)
-    {
-        if (SymbolEqualityComparer.Default.Equals(sourceType, targetType))
-        {
-            return true;
-        }
-
-        if (targetType.NullableAnnotation == NullableAnnotation.Annotated)
-        {
-            var nonNullableTarget = targetType.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
-            if (SymbolEqualityComparer.Default.Equals(sourceType, nonNullableTarget))
-            {
-                return true;
-            }
-        }
-
-        var current = sourceType;
-        while (current is not null)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, targetType))
-            {
-                return true;
-            }
-            current = current.BaseType;
-        }
-
-        foreach (var iface in sourceType.AllInterfaces)
-        {
-            if (SymbolEqualityComparer.Default.Equals(iface, targetType))
+            if (constructed
+                ? (current.ToDisplayString() == name) ||
+                  (current.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == $"global::{name}")
+                : HasFullName(current, name) ||
+                  (!qualified && (current.ToDisplayString() == name)))
             {
                 return true;
             }
@@ -270,17 +247,17 @@ public static class SymbolExtensions
 
     public static bool IsImplementsInterfaceByName(this ITypeSymbol typeSymbol, string metadataName)
     {
-        var qualified = metadataName.IndexOf('.') >= 0;
-        var display = metadataName.IndexOf('<') >= 0;
+        var name = RemoveGlobalPrefix(metadataName);
+        var qualified = (name.IndexOf('.') >= 0) || (name.Length != metadataName.Length);
+        var display = name.IndexOf('<') >= 0;
         foreach (var iface in typeSymbol.AllInterfaces)
         {
             var definition = iface.OriginalDefinition;
             if (qualified
-                ? definition.HasFullyQualifiedMetadataName(metadataName) ||
-                  HasFullName(definition, metadataName) ||
-                  (display && ((definition.ToDisplayString() == metadataName) ||
-                               (definition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == $"global::{metadataName}")))
-                : definition.MetadataName == metadataName)
+                ? HasFullName(definition, name) ||
+                  (display && ((definition.ToDisplayString() == name) ||
+                               (definition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == $"global::{name}")))
+                : definition.MetadataName == name)
             {
                 return true;
             }
@@ -300,7 +277,7 @@ public static class SymbolExtensions
             return arrayType.ElementType;
         }
 
-        if (collectionType is INamedTypeSymbol { IsGenericType: true } namedType)
+        if ((collectionType is INamedTypeSymbol namedType) && (namedType.IsGenericType || (namedType.SpecialType == SpecialType.None)))
         {
             if (namedType.ConstructedFrom.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)
             {
@@ -325,19 +302,82 @@ public static class SymbolExtensions
 
     public static IReadOnlyList<IPropertySymbol> GetAllPublicProperties(this ITypeSymbol type)
     {
+        var types = GetTypeAndBases(type);
         var properties = new List<IPropertySymbol>();
-        var currentType = type;
-
-        while (currentType is not null)
+        for (var i = 0; i < types.Count; i++)
         {
-            properties.AddRange(currentType.GetMembers()
-                .OfType<IPropertySymbol>()
-                .Where(static p => !p.IsStatic && (p.DeclaredAccessibility == Accessibility.Public)));
-
-            currentType = currentType.BaseType;
+            foreach (var member in types[i].GetMembers())
+            {
+                if ((member is IPropertySymbol { IsStatic: false, IsIndexer: false, DeclaredAccessibility: Accessibility.Public } property) &&
+                    !HasPublicMember(types, i, property.Name))
+                {
+                    properties.Add(property);
+                }
+            }
         }
 
         return properties;
+    }
+
+    private static List<ITypeSymbol> GetTypeAndBases(ITypeSymbol type)
+    {
+        var types = new List<ITypeSymbol>();
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            types.Add(current);
+        }
+
+        if (type.TypeKind == TypeKind.Interface)
+        {
+            foreach (var baseInterface in type.AllInterfaces)
+            {
+                types.Add(baseInterface);
+            }
+        }
+
+        return types;
+    }
+
+    private static bool HasPublicMember(List<ITypeSymbol> types, int count, string name)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            foreach (var member in types[i].GetMembers(name))
+            {
+                if (member.DeclaredAccessibility == Accessibility.Public)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static IMethodSymbol? GetOwnOrInheritedGetMethod(this IPropertySymbol property)
+    {
+        for (var current = property; current is not null; current = current.OverriddenProperty)
+        {
+            if (current.GetMethod is { } getter)
+            {
+                return getter;
+            }
+        }
+
+        return null;
+    }
+
+    public static IMethodSymbol? GetOwnOrInheritedSetMethod(this IPropertySymbol property)
+    {
+        for (var current = property; current is not null; current = current.OverriddenProperty)
+        {
+            if (current.SetMethod is { } setter)
+            {
+                return setter;
+            }
+        }
+
+        return null;
     }
 
     // ------------------------------------------------------------
@@ -385,9 +425,11 @@ public static class SymbolExtensions
         var value = parameter.ExplicitDefaultValue;
         if (value is null)
         {
-            return type.CanBeNull() && (type is not ITypeParameterSymbol { IsReferenceType: false })
+            var canBeNull = type.CanBeNull();
+            var expression = canBeNull && (type is not ITypeParameterSymbol { IsReferenceType: false })
                 ? "null"
                 : "default(" + type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable) + ")";
+            return canBeNull && !type.IsNullableType() ? expression + "!" : expression;
         }
 
         var valueType = type.GetUnderlyingType();
@@ -398,7 +440,7 @@ public static class SymbolExtensions
     // Numeric
     // ------------------------------------------------------------
 
-    public static bool IsNumericType(this ITypeSymbol type) =>
+    public static bool IsIntegralType(this ITypeSymbol type) =>
         type.SpecialType is
             SpecialType.System_Byte or
             SpecialType.System_SByte or
@@ -442,6 +484,9 @@ public static class SymbolExtensions
             _ => string.Empty
         };
 
+    private static string RemoveGlobalPrefix(string name) =>
+        name.StartsWith("global::", StringComparison.Ordinal) ? name.Substring("global::".Length) : name;
+
     private static bool EndsWith(string text, int end, string value) =>
         (end >= value.Length) && (String.CompareOrdinal(text, end - value.Length, value, 0, value.Length) == 0);
 
@@ -471,18 +516,25 @@ public static class SymbolExtensions
         var current = named;
         while (true)
         {
-            if ((current.Arity > 0) || !EndsWith(name, end, current.Name))
+            var generic = current.Arity > 0;
+            if (generic && ((end == 0) || (name[end - 1] is not (>= '0' and <= '9'))))
             {
                 return false;
             }
 
-            end -= current.Name.Length;
+            var text = generic ? current.MetadataName : current.Name;
+            if (!EndsWith(name, end, text))
+            {
+                return false;
+            }
+
+            end -= text.Length;
             if (current.ContainingType is null)
             {
                 break;
             }
 
-            if ((end == 0) || (name[end - 1] != '.'))
+            if ((end == 0) || (name[end - 1] is not ('.' or '+')))
             {
                 return false;
             }

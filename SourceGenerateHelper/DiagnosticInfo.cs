@@ -1,42 +1,44 @@
 namespace SourceGenerateHelper;
 
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 
-public record LocationInfo(string FilePath, TextSpan TextSpan, LinePositionSpan LineSpan)
+internal sealed record LocationInfo(string FilePath, TextSpan TextSpan, LinePositionSpan LineSpan)
 {
-    public Location ToLocation() =>
-        Location.Create(FilePath, TextSpan, LineSpan);
-
-    public Location ToLocation(ImmutableArray<SyntaxTree> trees)
+    public SyntaxTree? FindTree(Compilation compilation)
     {
-        if (!trees.IsDefaultOrEmpty)
+        foreach (var tree in compilation.SyntaxTrees)
         {
-            foreach (var tree in trees)
+            if (String.Equals(tree.FilePath, FilePath, StringComparison.Ordinal))
             {
-                if (String.Equals(tree.FilePath, FilePath, StringComparison.Ordinal))
-                {
-                    return Location.Create(tree, TextSpan);
-                }
+                return tree;
             }
         }
 
-        return ToLocation();
+        return null;
     }
+
+    public Location ToLocation(SyntaxTree? tree) =>
+        tree is null ? Location.Create(FilePath, TextSpan, LineSpan) : Location.Create(tree, TextSpan);
+
+    public static implicit operator LocationInfo?(Location? location) =>
+        location is null ? null : CreateFrom(location);
 
     public static LocationInfo? CreateFrom(SyntaxNode node) =>
         CreateFrom(node.GetLocation());
 
-    public static LocationInfo? CreateFrom(Location location) =>
-        location.SourceTree is null
-            ? null
-            : new LocationInfo(location.SourceTree.FilePath, location.SourceSpan, location.GetLineSpan().Span);
+    public static LocationInfo? CreateFrom(Location location)
+    {
+        var lineSpan = location.GetLineSpan();
+        return lineSpan.IsValid ? new LocationInfo(lineSpan.Path, location.SourceSpan, lineSpan.Span) : null;
+    }
 }
 
-#pragma warning disable CA1819
-public sealed record DiagnosticInfo
+internal sealed record DiagnosticInfo
 {
     public DiagnosticDescriptor Descriptor { get; }
 
@@ -48,45 +50,10 @@ public sealed record DiagnosticInfo
 
     public DiagnosticInfo(
         DiagnosticDescriptor descriptor,
-        Location? location)
-        : this(descriptor, location, (ImmutableDictionary<string, string?>?)null, null)
-    {
-    }
-
-    public DiagnosticInfo(
-        DiagnosticDescriptor descriptor,
-        Location? location,
-        ImmutableDictionary<string, string?>? properties)
-        : this(descriptor, location, properties, null)
-    {
-    }
-
-    public DiagnosticInfo(
-        DiagnosticDescriptor descriptor,
-        Location? location,
-        params string[]? messageArgs)
-        : this(descriptor, location, null, messageArgs)
-    {
-    }
-
-    public DiagnosticInfo(
-        DiagnosticDescriptor descriptor,
         LocationInfo? location,
         params string[]? messageArgs)
         : this(descriptor, location, null, messageArgs)
     {
-    }
-
-    public DiagnosticInfo(
-        DiagnosticDescriptor descriptor,
-        Location? location,
-        ImmutableDictionary<string, string?>? properties,
-        params string[]? messageArgs)
-    {
-        Descriptor = descriptor;
-        Location = location is not null ? LocationInfo.CreateFrom(location) : null;
-        Properties = properties;
-        MessageArgs = messageArgs ?? EquatableArray<string>.Empty;
     }
 
     public DiagnosticInfo(
@@ -102,10 +69,7 @@ public sealed record DiagnosticInfo
     }
 
     // ReSharper disable once CoVariantArrayConversion
-    public Diagnostic ToDiagnostic() => Diagnostic.Create(Descriptor, Location?.ToLocation(), Properties, MessageArgs);
-
-    // ReSharper disable once CoVariantArrayConversion
-    public Diagnostic ToDiagnostic(ImmutableArray<SyntaxTree> trees) => Diagnostic.Create(Descriptor, Location?.ToLocation(trees), Properties, MessageArgs);
+    public Diagnostic ToDiagnostic(SyntaxTree? tree) => Diagnostic.Create(Descriptor, Location?.ToLocation(tree), Properties, MessageArgs);
 
     public bool Equals(DiagnosticInfo? other)
     {
@@ -150,26 +114,28 @@ public sealed record DiagnosticInfo
 
     public override int GetHashCode()
     {
-        var hash = 17;
-        hash = (hash * 31) + EqualityComparer<DiagnosticDescriptor>.Default.GetHashCode(Descriptor);
-        hash = (hash * 31) + (Location?.GetHashCode() ?? 0);
-        hash = (hash * 31) + MessageArgs.GetHashCode();
-
-        if (Properties is not null)
+        unchecked
         {
-            var entriesHash = 0;
-            foreach (var pair in Properties)
+            var hash = 17;
+            hash = (hash * 31) + EqualityComparer<DiagnosticDescriptor>.Default.GetHashCode(Descriptor);
+            hash = (hash * 31) + (Location?.GetHashCode() ?? 0);
+            hash = (hash * 31) + MessageArgs.GetHashCode();
+
+            if (Properties is not null)
             {
-                var entryHash = 17;
-                entryHash = (entryHash * 31) + StringComparer.Ordinal.GetHashCode(pair.Key);
-                entryHash = (entryHash * 31) + (pair.Value is null ? 0 : StringComparer.Ordinal.GetHashCode(pair.Value));
-                entriesHash ^= entryHash;
+                var entriesHash = 0;
+                foreach (var pair in Properties)
+                {
+                    var entryHash = 17;
+                    entryHash = (entryHash * 31) + StringComparer.Ordinal.GetHashCode(pair.Key);
+                    entryHash = (entryHash * 31) + (pair.Value is null ? 0 : StringComparer.Ordinal.GetHashCode(pair.Value));
+                    entriesHash ^= entryHash;
+                }
+
+                hash = (hash * 31) + entriesHash;
             }
 
-            hash = (hash * 31) + entriesHash;
+            return hash;
         }
-
-        return hash;
     }
 }
-#pragma warning restore CA1819

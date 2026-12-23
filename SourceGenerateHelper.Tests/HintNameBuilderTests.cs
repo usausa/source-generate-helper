@@ -25,6 +25,7 @@ public sealed class HintNameBuilderTests
     {
         Assert.Equal("Data.g.cs", HintNameBuilder.Build(string.Empty, "Data"));
         Assert.Equal("Data.g.cs", HintNameBuilder.Build(null, "Data"));
+        Assert.Equal("Data_Suffix.g.cs", HintNameBuilder.Build(null, "Data", "Suffix"));
     }
 
     [Fact]
@@ -219,7 +220,6 @@ public sealed class HintNameBuilderTests
         {
             var names = context.CompilationProvider.Select(static (compilation, _) =>
                 compilation.Assembly.GlobalNamespace.GetTypeMembersRecursive()
-                    .SelectMany(static x => x.GetTypeMembers().Prepend(x))
                     .Select(static x => HintNameBuilder.BuildFromType(x))
                     .ToImmutableArray());
 

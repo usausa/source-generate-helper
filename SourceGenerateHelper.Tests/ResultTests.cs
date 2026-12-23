@@ -7,7 +7,7 @@ public sealed class ResultTests
     private static DiagnosticInfo CreateDiagnostic(string id, DiagnosticSeverity severity = DiagnosticSeverity.Warning)
     {
         var descriptor = new DiagnosticDescriptor(id, "Title", "Message", "Test", severity, isEnabledByDefault: true);
-        return new DiagnosticInfo(descriptor, (Location?)null);
+        return new DiagnosticInfo(descriptor, null);
     }
 
     // ------------------------------------------------------------------
@@ -59,8 +59,17 @@ public sealed class ResultTests
         Assert.Equal(2, result.Diagnostics.Count);
     }
 
+    [Fact]
+    public void ErrorsOfSequenceHasNoValue()
+    {
+        var result = Results.Errors<int>(new List<DiagnosticInfo> { CreateDiagnostic("TST0001"), CreateDiagnostic("TST0002") });
+
+        Assert.False(result.HasValue);
+        Assert.Equal(["TST0001", "TST0002"], result.Diagnostics.Select(static x => x.Descriptor.Id));
+    }
+
     // ------------------------------------------------------------------
-    // SelectValue / SelectError
+    // SelectValue / SelectDiagnostics
     // ------------------------------------------------------------------
 
     [Fact]
@@ -100,7 +109,7 @@ public sealed class ResultTests
     }
 
     [Fact]
-    public void SelectErrorReturnsAllDiagnostics()
+    public void SelectDiagnosticsReturnsAllDiagnostics()
     {
         // Arrange
         Result<int>[] results =
@@ -111,10 +120,10 @@ public sealed class ResultTests
         ];
 
         // Act
-        var errors = results.SelectError().ToList();
+        var diagnostics = results.SelectDiagnostics().ToList();
 
         // Assert
-        Assert.Equal(3, errors.Count);
+        Assert.Equal(3, diagnostics.Count);
     }
 
     // ------------------------------------------------------------------

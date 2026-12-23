@@ -1,10 +1,11 @@
 namespace SourceGenerateHelper;
 
+using System;
 using System.Diagnostics.CodeAnalysis;
 
 using Microsoft.CodeAnalysis;
 
-public static class AttributeDataExtensions
+internal static class AttributeDataExtensions
 {
     public static bool TryGetConstructorArgument(this AttributeData attribute, int index, out TypedConstant value)
     {

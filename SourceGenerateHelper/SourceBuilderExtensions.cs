@@ -1,8 +1,11 @@
 namespace SourceGenerateHelper;
 
+using System;
+using System.Collections.Generic;
+
 using Microsoft.CodeAnalysis;
 
-public static class SourceBuilderExtensions
+internal static class SourceBuilderExtensions
 {
     // ------------------------------------------------------------
     // Condition
@@ -170,7 +173,7 @@ public static class SourceBuilderExtensions
     public static SourceBuilder YieldReturn(this SourceBuilder builder, string name) =>
         builder.Indent().Append("yield return ").Append(name).Append(';').NewLine();
 
-    public static SourceBuilder Var(this SourceBuilder builder, string name, string? value = null) =>
+    public static SourceBuilder Var(this SourceBuilder builder, string name, string value) =>
         builder.Local("var", name, value);
 
     public static SourceBuilder Local(this SourceBuilder builder, string type, string name, string? value = null)
@@ -194,10 +197,10 @@ public static class SourceBuilderExtensions
         builder.Indent().Append("#pragma warning disable ").Append(id).NewLine();
 
     public static SourceBuilder Namespace(this SourceBuilder builder, string ns) =>
-        builder.Indent().Append("namespace ").Append(CSharpIdentifier.EscapeQualifiedName(ns)).Append(';').NewLine();
+        String.IsNullOrEmpty(ns) ? builder : builder.Indent().Append("namespace ").Append(CSharpIdentifier.EscapeQualifiedName(ns)).Append(';').NewLine();
 
     public static SourceBuilder Using(this SourceBuilder builder, string ns) =>
-        builder.Indent().Append("using ").Append(ns).Append(';').NewLine();
+        builder.Indent().Append("using ").Append(CSharpIdentifier.EscapeQualifiedName(ns)).Append(';').NewLine();
 
     public static SourceBuilder Comment(this SourceBuilder builder, string comment) =>
         builder.Indent().Append("// ").Append(comment).NewLine();
@@ -221,7 +224,7 @@ public static class SourceBuilderExtensions
         builder.EndScope();
 
     public static SourceBuilder ForEach(this SourceBuilder builder, string name, string source) =>
-        builder.Indent().Append("foreach (var ").Append(name).Append(" in ").Append(source).Append(')').NewLine().BeginScope();
+        builder.Indent().Append("foreach (var ").Append(CSharpIdentifier.Escape(name)).Append(" in ").Append(source).Append(')').NewLine().BeginScope();
 
     public static SourceBuilder EndForEach(this SourceBuilder builder) =>
         builder.EndScope();

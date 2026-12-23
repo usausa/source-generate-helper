@@ -7,6 +7,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 public sealed class DiagnosticInfoTests
 {
@@ -25,6 +26,9 @@ public sealed class DiagnosticInfoTests
         return (tree, classDecl.GetLocation());
     }
 
+    private static Location CreateExternalLocation() =>
+        Location.Create("Sample.resx", new TextSpan(10, 4), new LinePositionSpan(new LinePosition(2, 3), new LinePosition(2, 7)));
+
     // ------------------------------------------------------------------
     // Properties
     // ------------------------------------------------------------------
@@ -35,10 +39,10 @@ public sealed class DiagnosticInfoTests
         // Arrange
         var descriptor = CreateDescriptor();
         var properties = ImmutableDictionary<string, string?>.Empty.Add("Key", "Value");
-        var info = new DiagnosticInfo(descriptor, (Location?)null, properties);
+        var info = new DiagnosticInfo(descriptor, null, properties);
 
         // Act
-        var diagnostic = info.ToDiagnostic();
+        var diagnostic = info.ToDiagnostic(null);
 
         // Assert
         Assert.Equal("Value", diagnostic.Properties["Key"]);
@@ -49,10 +53,10 @@ public sealed class DiagnosticInfoTests
     {
         // Arrange
         var descriptor = CreateDescriptor();
-        var info = new DiagnosticInfo(descriptor, (Location?)null);
+        var info = new DiagnosticInfo(descriptor, null);
 
         // Act
-        var diagnostic = info.ToDiagnostic();
+        var diagnostic = info.ToDiagnostic(null);
 
         // Assert
         Assert.Empty(diagnostic.Properties);
@@ -67,10 +71,10 @@ public sealed class DiagnosticInfoTests
     {
         // Arrange
         var descriptor = CreateDescriptor();
-        var info = new DiagnosticInfo(descriptor, (Location?)null, "abc");
+        var info = new DiagnosticInfo(descriptor, null, "abc");
 
         // Act
-        var diagnostic = info.ToDiagnostic();
+        var diagnostic = info.ToDiagnostic(null);
 
         // Assert
         Assert.Equal("Message abc", diagnostic.GetMessage(CultureInfo.InvariantCulture));
@@ -89,7 +93,7 @@ public sealed class DiagnosticInfoTests
         var info = new DiagnosticInfo(descriptor, classLocation);
 
         // Act
-        var diagnostic = info.ToDiagnostic();
+        var diagnostic = info.ToDiagnostic(null);
 
         // Assert
         Assert.Equal(classLocation.SourceSpan, diagnostic.Location.SourceSpan);
@@ -101,10 +105,10 @@ public sealed class DiagnosticInfoTests
     {
         // Arrange
         var descriptor = CreateDescriptor();
-        var info = new DiagnosticInfo(descriptor, (Location?)null);
+        var info = new DiagnosticInfo(descriptor, null);
 
         // Act
-        var diagnostic = info.ToDiagnostic();
+        var diagnostic = info.ToDiagnostic(null);
 
         // Assert
         Assert.Equal(Location.None, diagnostic.Location);
@@ -124,6 +128,65 @@ public sealed class DiagnosticInfoTests
         Assert.Null(result);
     }
 
+    [Fact]
+    public void CreateFromMetadataLocationReturnsNull()
+    {
+        var location = TestCompilation.Create("class Foo { }").GetSpecialType(SpecialType.System_Object).Locations[0];
+
+        Assert.Equal(LocationKind.MetadataFile, location.Kind);
+        Assert.Null(LocationInfo.CreateFrom(location));
+    }
+
+    [Fact]
+    public void CreateFromExternalLocationKeepsPathAndSpans()
+    {
+        var info = LocationInfo.CreateFrom(CreateExternalLocation());
+
+        Assert.Equal(new LocationInfo("Sample.resx", new TextSpan(10, 4), new LinePositionSpan(new LinePosition(2, 3), new LinePosition(2, 7))), info);
+    }
+
+    [Fact]
+    public void CreateFromReturnsTheInfoMadeIntoLocation()
+    {
+        var info = new LocationInfo("Sample.resx", new TextSpan(10, 4), new LinePositionSpan(new LinePosition(2, 3), new LinePosition(2, 7)));
+
+        Assert.Equal(info, LocationInfo.CreateFrom(info.ToLocation(null)));
+    }
+
+    [Fact]
+    public void ExternalLocationReachesDiagnostic()
+    {
+        var location = CreateExternalLocation();
+
+        Assert.Equal(location, new DiagnosticInfo(CreateDescriptor(), location, "x").ToDiagnostic(null).Location);
+    }
+
+    // ------------------------------------------------------------------
+    // LocationInfo conversion
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void LocationIsConvertedToLocationInfo()
+    {
+        var (_, classLocation) = CreateTreeWithClassLocation();
+        LocationInfo? converted = classLocation;
+        LocationInfo? none = Location.None;
+        LocationInfo? missing = (Location?)null;
+
+        Assert.Equal(LocationInfo.CreateFrom(classLocation), converted);
+        Assert.Null(none);
+        Assert.Null(missing);
+    }
+
+    [Fact]
+    public void LocationAndLocationInfoMakeEqualDiagnostics()
+    {
+        var descriptor = CreateDescriptor();
+        var (_, classLocation) = CreateTreeWithClassLocation();
+
+        Assert.Equal(new DiagnosticInfo(descriptor, LocationInfo.CreateFrom(classLocation), "x"), new DiagnosticInfo(descriptor, classLocation, "x"));
+    }
+
     // ------------------------------------------------------------------
     // Record equality
     // ------------------------------------------------------------------
@@ -133,8 +196,8 @@ public sealed class DiagnosticInfoTests
     {
         // Arrange
         var descriptor = CreateDescriptor();
-        var a = new DiagnosticInfo(descriptor, (Location?)null, "x");
-        var b = new DiagnosticInfo(descriptor, (Location?)null, "x");
+        var a = new DiagnosticInfo(descriptor, null, "x");
+        var b = new DiagnosticInfo(descriptor, null, "x");
 
         // Act & Assert
         Assert.Equal(a, b);
@@ -146,8 +209,8 @@ public sealed class DiagnosticInfoTests
         // Arrange
         var descriptor = CreateDescriptor();
         var properties = ImmutableDictionary<string, string?>.Empty.Add("K", "V");
-        var a = new DiagnosticInfo(descriptor, (Location?)null, properties);
-        var b = new DiagnosticInfo(descriptor, (Location?)null, properties);
+        var a = new DiagnosticInfo(descriptor, null, properties);
+        var b = new DiagnosticInfo(descriptor, null, properties);
 
         // Act & Assert
         Assert.Equal(a, b);
@@ -160,8 +223,8 @@ public sealed class DiagnosticInfoTests
         var descriptor = CreateDescriptor();
         var propertiesA = ImmutableDictionary<string, string?>.Empty.Add("K", "V");
         var propertiesB = ImmutableDictionary<string, string?>.Empty.Add("K", "V");
-        var a = new DiagnosticInfo(descriptor, (Location?)null, propertiesA);
-        var b = new DiagnosticInfo(descriptor, (Location?)null, propertiesB);
+        var a = new DiagnosticInfo(descriptor, null, propertiesA);
+        var b = new DiagnosticInfo(descriptor, null, propertiesB);
 
         // Act & Assert
         Assert.Equal(a, b);
@@ -174,8 +237,8 @@ public sealed class DiagnosticInfoTests
         var descriptor = CreateDescriptor();
         var propertiesA = ImmutableDictionary<string, string?>.Empty.Add("K", "V");
         var propertiesB = ImmutableDictionary<string, string?>.Empty.Add("K", "V");
-        var a = new DiagnosticInfo(descriptor, (Location?)null, propertiesA);
-        var b = new DiagnosticInfo(descriptor, (Location?)null, propertiesB);
+        var a = new DiagnosticInfo(descriptor, null, propertiesA);
+        var b = new DiagnosticInfo(descriptor, null, propertiesB);
 
         // Act & Assert
         Assert.Equal(a.GetHashCode(), b.GetHashCode());
@@ -188,10 +251,30 @@ public sealed class DiagnosticInfoTests
         var descriptor = CreateDescriptor();
         var propertiesA = ImmutableDictionary<string, string?>.Empty.Add("K", "V1");
         var propertiesB = ImmutableDictionary<string, string?>.Empty.Add("K", "V2");
-        var a = new DiagnosticInfo(descriptor, (Location?)null, propertiesA);
-        var b = new DiagnosticInfo(descriptor, (Location?)null, propertiesB);
+        var a = new DiagnosticInfo(descriptor, null, propertiesA);
+        var b = new DiagnosticInfo(descriptor, null, propertiesB);
 
         // Act & Assert
         Assert.NotEqual(a, b);
+    }
+
+    [Fact]
+    public void EachDifferenceMakesDiagnosticsNotEqual()
+    {
+        var descriptor = CreateDescriptor();
+        var (_, classLocation) = CreateTreeWithClassLocation();
+        var properties = ImmutableDictionary<string, string?>.Empty.Add("K", "V");
+        var info = new DiagnosticInfo(descriptor, classLocation, properties, "x");
+        var withoutProperties = new DiagnosticInfo(descriptor, classLocation, properties: null, "x");
+
+        Assert.Equal(info, new DiagnosticInfo(descriptor, classLocation, properties.SetItem("K", "V"), "x"));
+        Assert.NotEqual(info, new DiagnosticInfo(new DiagnosticDescriptor("TST0002", "Title", "Message {0}", "Test", DiagnosticSeverity.Warning, isEnabledByDefault: true), classLocation, properties, "x"));
+        Assert.NotEqual(info, new DiagnosticInfo(descriptor, null, properties, "x"));
+        Assert.NotEqual(info, new DiagnosticInfo(descriptor, classLocation, properties, "y"));
+        Assert.NotEqual(info, new DiagnosticInfo(descriptor, classLocation, properties.Add("L", null), "x"));
+        Assert.NotEqual(info, new DiagnosticInfo(descriptor, classLocation, ImmutableDictionary<string, string?>.Empty.Add("L", "V"), "x"));
+        Assert.NotEqual(info, withoutProperties);
+        Assert.NotEqual(withoutProperties, info);
+        Assert.False(info.Equals(Array.Empty<DiagnosticInfo>().FirstOrDefault()));
     }
 }

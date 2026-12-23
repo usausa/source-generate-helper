@@ -2,7 +2,7 @@ namespace SourceGenerateHelper;
 
 using Microsoft.CodeAnalysis;
 
-public static class CompilationExtensions
+internal static class CompilationExtensions
 {
     public static bool HasIdentityConversion(this Compilation compilation, ITypeSymbol type, ITypeSymbol other) =>
         SymbolEqualityComparer.Default.Equals(type, other) ||

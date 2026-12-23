@@ -10,6 +10,7 @@
     <File Path="Directory.Build.targets" />
     <File Path="LICENSE" />
     <File Path="README.md" />
+    <File Path="SourceGenerateHelper.props" />
     <File Path="SourceGenerateHelper.sln.DotSettings" />
   </Folder>
   <Project Path="SourceGenerateHelper/SourceGenerateHelper.csproj" />

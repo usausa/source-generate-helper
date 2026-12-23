@@ -94,6 +94,16 @@ public sealed class EquatableArrayTests
     }
 
     [Fact]
+    public void NotEqualDifferentFirstElement()
+    {
+        EquatableArray<int> a = new[] { 1, 2, 3 };
+        EquatableArray<int> b = new[] { 4, 2, 3 };
+
+        Assert.False(a.Equals(b));
+        Assert.False(a.Equals((object)b));
+    }
+
+    [Fact]
     public void NotEqualDifferentLength()
     {
         // Arrange
@@ -102,6 +112,15 @@ public sealed class EquatableArrayTests
 
         // Act & Assert
         Assert.False(a.Equals(b));
+        Assert.False(b.Equals(a));
+    }
+
+    [Fact]
+    public void EqualsSameArray()
+    {
+        var source = new[] { 1, 2, 3 };
+
+        Assert.True(new EquatableArray<int>(source).Equals(new EquatableArray<int>(source)));
     }
 
     [Fact]
@@ -164,6 +183,15 @@ public sealed class EquatableArrayTests
         Assert.NotEqual(a.GetHashCode(), b.GetHashCode());
     }
 
+    [Fact]
+    public void HashCodeOfLargeValuesDoesNotOverflow()
+    {
+        EquatableArray<int> a = new[] { Int32.MaxValue, Int32.MaxValue };
+        EquatableArray<int> b = new[] { Int32.MaxValue, Int32.MaxValue };
+
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+    }
+
     // ------------------------------------------------------------------
     // default (NRE 修正の検証)
     // ------------------------------------------------------------------
@@ -198,6 +226,16 @@ public sealed class EquatableArrayTests
 
         // Act & Assert
         Assert.True(d1 == d2);
+    }
+
+    [Fact]
+    public void DefaultNotEqualArrayWithElements()
+    {
+        var d = default(EquatableArray<int>);
+        EquatableArray<int> a = new[] { 0 };
+
+        Assert.False(d == a);
+        Assert.False(a == d);
     }
 
     [Fact]
@@ -268,6 +306,40 @@ public sealed class EquatableArrayTests
 
         // Assert
         Assert.Equal(Expected102030, result);
+    }
+
+    [Fact]
+    public void ForeachTakesElementsInOrder()
+    {
+        EquatableArray<int> array = new[] { 10, 20, 30 };
+        var result = new List<int>();
+
+        foreach (var value in array)
+        {
+            result.Add(value);
+        }
+
+        Assert.Equal(Expected102030, result);
+    }
+
+    [Fact]
+    public void EnumeratorsAreEqualAtSamePositionOfSameArray()
+    {
+        EquatableArray<int> array = new[] { 1, 2 };
+        EquatableArray<int> other = new[] { 1, 2 };
+        object text = "wrong";
+        var enumerator = array.GetEnumerator();
+        var moved = array.GetEnumerator();
+        moved.MoveNext();
+
+        Assert.True(enumerator == array.GetEnumerator());
+        Assert.False(enumerator != array.GetEnumerator());
+        Assert.True(enumerator != moved);
+        Assert.True(enumerator != other.GetEnumerator());
+        Assert.True(enumerator.Equals((object)array.GetEnumerator()));
+        Assert.False(enumerator.Equals((object)moved));
+        Assert.False(enumerator.Equals(text));
+        Assert.Equal(enumerator.GetHashCode(), array.GetEnumerator().GetHashCode());
     }
 
     [Fact]
@@ -351,4 +423,17 @@ public sealed class EquatableArrayTests
         // Act & Assert
         Assert.False(a == b);
     }
+
+    [Fact]
+    public void HashCodeUsesEveryElement()
+    {
+        Assert.Equal(HashCodeOf(1, 0, 2), new EquatableArray<int?>([1, null, 2]).GetHashCode());
+        Assert.Equal(HashCodeOf(1, 0, 2), new EquatableArray<int>([1, 0, 2]).GetHashCode());
+
+        var comparer = EqualityComparer<string>.Default;
+        Assert.Equal(HashCodeOf(comparer.GetHashCode("x"), 0, comparer.GetHashCode("y")), new EquatableArray<string?>(["x", null, "y"]).GetHashCode());
+    }
+
+    private static int HashCodeOf(params int[] values) =>
+        values.Aggregate(17, static (hash, x) => unchecked((hash * 31) + x));
 }

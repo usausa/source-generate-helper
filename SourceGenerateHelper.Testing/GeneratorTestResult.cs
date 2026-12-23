@@ -11,8 +11,6 @@ public sealed class GeneratorTestResult
 {
     public const string UnformattedMessageId = "SGHT0001";
 
-    private static readonly string[] GeneratorFailureIds = ["CS8784", "CS8785"];
-
     internal GeneratorTestResult(
         GeneratorDriverRunResult driverResult,
         GeneratorDriver driver,
@@ -48,11 +46,19 @@ public sealed class GeneratorTestResult
 
     public IReadOnlyList<Diagnostic> Problems => field ??= CollectProblems();
 
-    public string FirstGeneratedSource =>
-        GeneratedSources.Count > 0 ? GeneratedSources.Values.First() : string.Empty;
+    public string SingleGeneratedSource =>
+        GeneratedSources.Count switch
+        {
+            0 => string.Empty,
+            1 => GeneratedSources.Values.First(),
+            _ => throw new InvalidOperationException($"Multiple sources are generated: {FormatHintNames()}")
+        };
 
     public string GeneratedSource(string hintName) =>
-        GeneratedSources.TryGetValue(hintName, out var text) ? text : string.Empty;
+        FindGeneratedSource(hintName) ?? throw new InvalidOperationException($"Source '{hintName}' is not generated. Generated sources: {FormatHintNames()}");
+
+    private string FormatHintNames() =>
+        GeneratedSources.Count > 0 ? String.Join(", ", GeneratedSources.Keys.Select(static x => $"'{x}'")) : "none";
 
     public string? FindGeneratedSource(string hintName) =>
         GeneratedSources.GetValueOrDefault(hintName);
@@ -66,11 +72,8 @@ public sealed class GeneratorTestResult
             return GeneratorDiagnostics.ToArray();
         }
 
-        return GeneratorDiagnostics.Where(x => IsGeneratorFailure(x) || prefixes.Any(prefix => x.Id.StartsWith(prefix, StringComparison.Ordinal))).ToArray();
+        return GeneratorDiagnostics.Where(x => prefixes.Any(prefix => x.Id.StartsWith(prefix, StringComparison.Ordinal))).ToArray();
     }
-
-    private static bool IsGeneratorFailure(Diagnostic diagnostic) =>
-        GeneratorFailureIds.Contains(diagnostic.Id, StringComparer.Ordinal);
 
     private static bool HasPlaceholder(string format)
     {
@@ -122,15 +125,11 @@ public sealed class GeneratorTestResult
             }
         }
 
+        list.AddRange(CompilationErrors);
+
         var generatedPaths = new HashSet<string>(DriverResult.GeneratedTrees.Select(static x => x.FilePath), StringComparer.Ordinal);
-        foreach (var diagnostic in OutputCompilation.GetDiagnostics())
-        {
-            if ((diagnostic.Severity == DiagnosticSeverity.Error) ||
-                ((diagnostic.Severity == DiagnosticSeverity.Warning) && (diagnostic.Location.SourceTree is { } tree) && generatedPaths.Contains(tree.FilePath)))
-            {
-                list.Add(diagnostic);
-            }
-        }
+        list.AddRange(OutputCompilation.GetDiagnostics()
+            .Where(x => (x.Severity == DiagnosticSeverity.Warning) && (x.Location.SourceTree is { } tree) && generatedPaths.Contains(tree.FilePath)));
 
         return list;
     }

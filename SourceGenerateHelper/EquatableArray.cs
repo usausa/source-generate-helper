@@ -1,9 +1,9 @@
 namespace SourceGenerateHelper;
 
+using System;
 using System.Collections.Generic;
 
-#pragma warning disable CA1034
-public readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IReadOnlyList<T>
+internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IReadOnlyList<T>
 {
 #pragma warning disable IDE0051
     public static readonly EquatableArray<T> Empty = [with([])];
@@ -35,24 +35,67 @@ public readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IReadO
 
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => Values.GetEnumerator();
 
-#pragma warning disable CA2225
     public static implicit operator T[](EquatableArray<T> value) => value.Values;
 
     public static implicit operator EquatableArray<T>(T[] value) => [with(value)];
-#pragma warning restore CA2225
 
-    public bool Equals(EquatableArray<T> other) => Values.SequenceEqual(other.Values);
+    public bool Equals(EquatableArray<T> other)
+    {
+        var values = array;
+        var otherValues = other.array;
+        if (ReferenceEquals(values, otherValues))
+        {
+            return true;
+        }
+
+        if ((values is null) || (otherValues is null))
+        {
+            return (values ?? otherValues)!.Length == 0;
+        }
+
+        if (values.Length != otherValues.Length)
+        {
+            return false;
+        }
+
+        var comparer = EqualityComparer<T>.Default;
+        for (var i = 0; i < values.Length; i++)
+        {
+            if (!comparer.Equals(values[i], otherValues[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     public override bool Equals(object? obj) => (obj is EquatableArray<T> other) && Equals(other);
 
     public override int GetHashCode()
     {
         var hash = 17;
+        var values = array;
+        if (values is null)
+        {
+            return hash;
+        }
+
+        if (default(T) is null)
+        {
+            // ReSharper disable once LoopCanBeConvertedToQuery
+            foreach (var item in values)
+            {
+                hash = unchecked((hash * 31) + (item is null ? 0 : item.GetHashCode()));
+            }
+            return hash;
+        }
+
         var comparer = EqualityComparer<T>.Default;
         // ReSharper disable once LoopCanBeConvertedToQuery
-        foreach (var item in Values)
+        foreach (var item in values)
         {
-            hash = (hash * 31) + (item is null ? 0 : comparer.GetHashCode(item));
+            hash = unchecked((hash * 31) + comparer.GetHashCode(item));
         }
         return hash;
     }
@@ -83,11 +126,10 @@ public readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IReadO
         public override readonly bool Equals(object? obj) => (obj is Enumerator other) && Equals(other);
 
         public override readonly int GetHashCode() =>
-            (values.GetHashCode() * 31) + index;
+            unchecked((values.GetHashCode() * 31) + index);
 
         public static bool operator ==(Enumerator left, Enumerator right) => left.Equals(right);
 
         public static bool operator !=(Enumerator left, Enumerator right) => !left.Equals(right);
     }
 }
-#pragma warning restore CA1034

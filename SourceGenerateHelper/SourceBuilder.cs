@@ -1,13 +1,23 @@
 namespace SourceGenerateHelper;
 
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Text;
+using System.Threading;
 
 [DebuggerDisplay("{ToString(),nq}")]
-public sealed class SourceBuilder
+internal sealed class SourceBuilder : IDisposable
 {
-    private readonly StringBuilder buffer;
+    private const int MaxCacheLength = 65536;
+
+    private static readonly string[] Indents = [.. Enumerable.Range(0, 16).Select(static x => new string(' ', x * 4))];
+
+    private static StringBuilder? cache;
+
+    private StringBuilder buffer;
 
     private int indentLevel;
 
@@ -25,13 +35,24 @@ public sealed class SourceBuilder
         set
         {
             indentLevel = value;
-            indent = new string(' ', value * 4);
+            indent = (value >= 0) && (value < Indents.Length) ? Indents[value] : new string(' ', value * 4);
         }
     }
 
     public SourceBuilder(int size = 8192)
     {
-        buffer = new StringBuilder(size);
+        buffer = Interlocked.Exchange(ref cache, null) ?? new StringBuilder(size);
+    }
+
+    public void Dispose()
+    {
+        if (buffer is { Capacity: <= MaxCacheLength })
+        {
+            buffer.Clear();
+            Volatile.Write(ref cache, buffer);
+        }
+
+        buffer = null!;
     }
 
     public override string ToString() => buffer.ToString();
@@ -53,7 +74,7 @@ public sealed class SourceBuilder
 
     public SourceBuilder NewLine()
     {
-        buffer.AppendLine();
+        buffer.Append("\r\n");
         return this;
     }
 
@@ -69,14 +90,34 @@ public sealed class SourceBuilder
         return this;
     }
 
-    public SourceBuilder Append<T>(T? value)
+    public SourceBuilder Append(char value)
     {
-        if (value is not null)
-        {
-            buffer.Append(value);
-        }
+        buffer.Append(value);
         return this;
     }
+
+    public SourceBuilder Append(bool value)
+    {
+        buffer.Append(value ? "true" : "false");
+        return this;
+    }
+
+    public SourceBuilder Append(int value)
+    {
+        buffer.Append(value.ToString(CultureInfo.InvariantCulture));
+        return this;
+    }
+
+    public SourceBuilder Append<T>(T? value) =>
+        value switch
+        {
+            null => this,
+            string text => Append(text),
+            char c => Append(c),
+            bool flag => Append(flag),
+            IFormattable formattable => Append(formattable.ToString(null, CultureInfo.InvariantCulture)),
+            _ => Append(value.ToString())
+        };
 
     public SourceBuilder AppendFormat(string format, params object[] args)
     {
@@ -89,7 +130,7 @@ public sealed class SourceBuilder
         var appended = false;
         foreach (var value in source)
         {
-            buffer.Append(value);
+            Append(value);
             buffer.Append(separator);
             appended = true;
         }

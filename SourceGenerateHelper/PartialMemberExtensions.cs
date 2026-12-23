@@ -1,12 +1,14 @@
 namespace SourceGenerateHelper;
 
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-public static class PartialMemberExtensions
+internal static class PartialMemberExtensions
 {
     public static string GetImplementationSignature(this IMethodSymbol method, MethodDeclarationSyntax definition)
     {

@@ -7,7 +7,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-public static class TypedConstantExtensions
+internal static class TypedConstantExtensions
 {
     // ------------------------------------------------------------
     // Value
@@ -24,15 +24,27 @@ public static class TypedConstantExtensions
                 return true;
             }
 
-            if (typeof(T).IsEnum && (constant.Value is { } number) && IsInteger(number))
+            if (typeof(T).IsValueType && (constant.Value is { } number) && IsInteger(number))
             {
-                value = (T)Enum.ToObject(typeof(T), number);
-                return true;
+                return TryConvertEnum(number, out value);
             }
         }
 
         value = default;
         return false;
+    }
+
+    private static bool TryConvertEnum<T>(object number, [MaybeNullWhen(false)] out T value)
+    {
+        var type = typeof(T).IsEnum ? typeof(T) : Nullable.GetUnderlyingType(typeof(T));
+        if (type is not { IsEnum: true })
+        {
+            value = default;
+            return false;
+        }
+
+        value = (T)Enum.ToObject(type, number);
+        return true;
     }
 
     public static bool TryGetValues<T>(this TypedConstant constant, [NotNullWhen(true)] out T[]? values)
@@ -168,7 +180,7 @@ public static class TypedConstantExtensions
         {
             TypedConstantKind.Primitive => typed ? CSharpLiteral.Format(constant.Value) : CSharpLiteral.FormatUntyped(constant.Value),
             TypedConstantKind.Enum => constant.Type is null ? null : CSharpLiteral.FormatEnum(constant.Type, constant.Value),
-            TypedConstantKind.Type => (constant.Value is ITypeSymbol type) && type.CanBeNamedInOtherFile() ? "typeof(" + type.ToTypeOfName() + ")" : null,
+            TypedConstantKind.Type => (constant.Value is ITypeSymbol type) && type.HasGlobalName() ? "typeof(" + type.ToTypeOfName() + ")" : null,
             TypedConstantKind.Array => MakeArrayExpression(constant),
             _ => null
         };
@@ -176,7 +188,7 @@ public static class TypedConstantExtensions
 
     private static string? MakeArrayExpression(TypedConstant constant)
     {
-        if ((constant.Type is not IArrayTypeSymbol arrayType) || !arrayType.ElementType.CanBeNamedInOtherFile())
+        if ((constant.Type is not IArrayTypeSymbol arrayType) || !arrayType.ElementType.HasGlobalName())
         {
             return null;
         }

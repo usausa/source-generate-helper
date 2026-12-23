@@ -11,6 +11,8 @@ public sealed class CSharpIdentifierTests
     [InlineData("event", "@event")]
     [InlineData("class", "@class")]
     [InlineData("default", "@default")]
+    [InlineData("field", "@field")]
+    [InlineData("await", "@await")]
     [InlineData("record", "record")]
     [InlineData("value", "value")]
     [InlineData("@event", "@event")]
@@ -24,6 +26,7 @@ public sealed class CSharpIdentifierTests
     [InlineData("class", "@class")]
     [InlineData("record", "@record")]
     [InlineData("required", "@required")]
+    [InlineData("field", "@field")]
     [InlineData("file", "@file")]
     public void EscapeTypeNameWritesContextualKeywordWithAt(string name, string expected)
     {
@@ -73,6 +76,14 @@ public sealed class CSharpIdentifierTests
                 public int {{CSharpIdentifier.Escape("class")}} { get; set; }
 
                 public void Method(int {{CSharpIdentifier.Escape("event")}}) => {{CSharpIdentifier.Escape("class")}} = {{CSharpIdentifier.Escape("event")}};
+
+                public System.Func<int, int> Converter => {{CSharpIdentifier.Escape("field")}} => {{CSharpIdentifier.Escape("field")}} + 1;
+
+                public async System.Threading.Tasks.Task<int> AddAsync(int {{CSharpIdentifier.Escape("await")}})
+                {
+                    await System.Threading.Tasks.Task.Yield();
+                    return {{CSharpIdentifier.Escape("await")}} + 1;
+                }
             }
             """;
 

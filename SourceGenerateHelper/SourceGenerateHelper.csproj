@@ -2,9 +2,34 @@
 
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0</TargetFrameworks>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
     <DebugType>embedded</DebugType>
     <IncludeSymbols>false</IncludeSymbols>
   </PropertyGroup>
+
+  <PropertyGroup>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackSources</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <Target Name="PackSources">
+    <PropertyGroup>
+      <PackSourceHeader>// &lt;auto-generated/&gt;;#nullable enable</PackSourceHeader>
+      <PackTypePattern>(?m)^(?=internal .*\b(class|record|struct)\b)</PackTypePattern>
+      <PackTypeAttribute>[global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]%0D%0A</PackTypeAttribute>
+    </PropertyGroup>
+    <ItemGroup>
+      <PackSource Include="**\*.cs" Exclude="$(DefaultItemExcludes);Assembly.cs" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)pack\%(PackSource.RecursiveDir)%(PackSource.Filename)%(PackSource.Extension)" Lines="$(PackSourceHeader);$([MSBuild]::Escape($([System.Text.RegularExpressions.Regex]::Replace($([System.IO.File]::ReadAllText('%(PackSource.FullPath)')), $(PackTypePattern), $(PackTypeAttribute)))))" Overwrite="true" />
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="$(IntermediateOutputPath)pack\%(PackSource.RecursiveDir)%(PackSource.Filename)%(PackSource.Extension)" Pack="true" PackagePath="contentFiles/cs/$(TargetFramework)/SourceGenerateHelper/%(PackSource.RecursiveDir)" BuildAction="Compile" Visible="false" />
+      <TfmSpecificPackageFile Include="..\SourceGenerateHelper.props" Pack="true" PackagePath="build\SourceGenerateHelper.props" Visible="false" />
+    </ItemGroup>
+  </Target>
 
   <PropertyGroup>
     <PackageId>SourceGenerateHelper</PackageId>

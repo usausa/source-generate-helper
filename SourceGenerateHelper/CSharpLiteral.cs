@@ -1,11 +1,12 @@
 namespace SourceGenerateHelper;
 
+using System;
 using System.Globalization;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-public static class CSharpLiteral
+internal static class CSharpLiteral
 {
     public static string Format(string value) =>
         SymbolDisplay.FormatLiteral(value, quote: true);
@@ -32,7 +33,7 @@ public static class CSharpLiteral
 
     public static string? FormatEnum(ITypeSymbol enumType, object? value)
     {
-        if ((enumType is not INamedTypeSymbol { TypeKind: TypeKind.Enum } type) || !type.CanBeNamedInOtherFile() ||
+        if ((enumType is not INamedTypeSymbol { TypeKind: TypeKind.Enum } type) || !type.HasGlobalName() ||
             (value is not (sbyte or byte or short or ushort or int or uint or long or ulong)))
         {
             return null;
@@ -41,7 +42,8 @@ public static class CSharpLiteral
         var typeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         foreach (var member in type.GetMembers())
         {
-            if ((member is IFieldSymbol { HasConstantValue: true } field) && Equals(field.ConstantValue, value) && !field.IsObsolete())
+            if ((member is IFieldSymbol { HasConstantValue: true } field) && Equals(field.ConstantValue, value) &&
+                !field.IsObsolete() && !field.HasAttribute("System.Diagnostics.CodeAnalysis.ExperimentalAttribute"))
             {
                 return typeName + "." + CSharpIdentifier.Escape(field.Name);
             }

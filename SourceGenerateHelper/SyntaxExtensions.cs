@@ -2,7 +2,7 @@ namespace SourceGenerateHelper;
 
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-public static class SyntaxExtensions
+internal static class SyntaxExtensions
 {
     public static string GetNamespace(this BaseTypeDeclarationSyntax syntax)
     {

@@ -1,9 +1,12 @@
 namespace SourceGenerateHelper;
 
+using System;
+using System.Collections.Generic;
+
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-public static class SemanticModelExtensions
+internal static class SemanticModelExtensions
 {
     public static bool IsImplicitlyConvertible(this SemanticModel semanticModel, int position, string expression, ITypeSymbol type) =>
         semanticModel.ClassifyConversion(position, SyntaxFactory.ParseExpression(expression), type).IsImplicit;

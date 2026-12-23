@@ -1,8 +1,10 @@
 namespace SourceGenerateHelper.Tests;
 
+using System.Reflection;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
 using SourceGenerateHelper.Testing;
@@ -19,6 +21,17 @@ public sealed class GeneratorTestRunnerTests
         var generated = GeneratorTestRunner.For<MarkerGenerator>().GetGeneratedSource(TargetSource);
 
         Assert.Contains("// generated for Target", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenDriverIsRunAgainThenSourceIsGenerated()
+    {
+        var result = GeneratorTestRunner.For<MarkerGenerator>().Run(AttributeOnly);
+
+        var (_, compilation) = GeneratorTestRunner.For<MarkerGenerator>().CreateDriver(TargetSource);
+        var driver = result.Driver.RunGenerators(compilation, TestContext.Current.CancellationToken);
+
+        Assert.Single(driver.GetRunResult().GeneratedTrees);
     }
 
     [Fact]
@@ -40,6 +53,17 @@ public sealed class GeneratorTestRunnerTests
         Assert.Contains("// generated for B", result.GeneratedSource("B.g.cs"), StringComparison.Ordinal);
         Assert.Contains("// generated for A", result.AllGeneratedText, StringComparison.Ordinal);
         Assert.Contains("// generated for B", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenMultipleSourcesAreGeneratedThenSingleSourceThrows()
+    {
+        const string source = AttributeOnly + "[Marker] public class A { }\n[Marker] public class B { }";
+        var result = GeneratorTestRunner.For<MarkerGenerator>().Run(source);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => result.SingleGeneratedSource);
+        Assert.Contains("'A.g.cs', 'B.g.cs'", exception.Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => GeneratorTestRunner.For<MarkerGenerator>().GetGeneratedSource(source));
     }
 
     // ------------------------------------------------------------
@@ -99,6 +123,39 @@ public sealed class GeneratorTestRunnerTests
     }
 
     [Fact]
+    public void WhenOnlyEmitFailsThenErrorIsReported()
+    {
+        var runner = new GeneratorTestRunner(new EmitErrorGenerator());
+
+        var result = runner.Run(TargetSource);
+        var exception = Assert.Throws<InvalidOperationException>(() => runner.VerifyCompiles().Run(TargetSource));
+
+        Assert.Equal(["CS4007"], result.CompilationErrors.Select(static x => x.Id));
+        Assert.Equal(["CS4007"], result.Problems.Select(static x => x.Id));
+        Assert.Contains($"  CS4007: {result.CompilationErrors[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)} @ ", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("Async.g.cs", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenGeneratorReportsErrorThenVerifyCompilesDoesNotThrow()
+    {
+        var result = new GeneratorTestRunner(new DiagnosticReportTests.ReportingGenerator(), new BrokenGenerator())
+            .VerifyCompiles()
+            .Run(AttributeOnly + "[Marker] public class Target { public int Value; }");
+
+        Assert.Contains(result.GeneratorDiagnostics, static x => x.Severity == DiagnosticSeverity.Error);
+        Assert.NotEmpty(result.CompilationErrors);
+    }
+
+    [Fact]
+    public void WhenGeneratorReportsWarningThenVerifyCompilesThrows()
+    {
+        var runner = new GeneratorTestRunner(new MarkerGenerator(), new BrokenGenerator()).VerifyCompiles();
+
+        Assert.Throws<InvalidOperationException>(() => runner.Run(AttributeOnly + "[Marker] public class Invalid { }"));
+    }
+
+    [Fact]
     public void WhenVerifyCompilesIsOffThenBrokenOutputIsReported()
     {
         var result = new GeneratorTestRunner(new BrokenGenerator()).Run(AttributeOnly + "[Marker] public class Target { }");
@@ -114,6 +171,7 @@ public sealed class GeneratorTestRunnerTests
             .Run(TargetSource);
 
         Assert.Empty(result.CompilationErrors);
+        Assert.Empty(result.GeneratorExceptions);
     }
 
     // ------------------------------------------------------------
@@ -136,6 +194,92 @@ public sealed class GeneratorTestRunnerTests
         var generated = new GeneratorTestRunner(new OptionGenerator()).GetGeneratedSource("public class Any { }");
 
         Assert.Contains("// value=none", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenOtherGlobalOptionIsSuppliedThenGeneratorSeesDefault()
+    {
+        var generated = new GeneratorTestRunner(new OptionGenerator())
+            .WithGlobalOption("build_property.Other", "configured")
+            .GetGeneratedSource("public class Any { }");
+
+        Assert.Contains("// value=none", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenOutputNeedsNewerLanguageThenDefaultVersionReportsError()
+    {
+        var runner = new GeneratorTestRunner(new NewerLanguageGenerator());
+
+        Assert.NotEmpty(runner.Run(TargetSource).CompilationErrors);
+        Assert.Empty(runner.WithLanguageVersion(LanguageVersion.Preview).Run(TargetSource).CompilationErrors);
+    }
+
+    [Fact]
+    public void WhenCompilationIsConfiguredThenOptionsAreUsed()
+    {
+        var runner = GeneratorTestRunner.For<MarkerGenerator>();
+
+        var (_, defaults) = runner.CreateDriver(TargetSource);
+        var (_, configured) = runner.WithAssemblyName("Named").WithNullableContext(NullableContextOptions.Disable).CreateDriver(TargetSource);
+
+        Assert.Equal("GeneratorTestAssembly", defaults.AssemblyName);
+        Assert.Equal(NullableContextOptions.Enable, defaults.Options.NullableContextOptions);
+        Assert.Equal("Named", configured.AssemblyName);
+        Assert.Equal(NullableContextOptions.Disable, configured.Options.NullableContextOptions);
+    }
+
+    [Fact]
+    public void WhenUnsafeCodeIsAllowedThenItCompiles()
+    {
+        const string source = "public unsafe struct Block { public int* Address; }";
+        var runner = GeneratorTestRunner.For<MarkerGenerator>();
+
+        Assert.Equal(["CS0227"], runner.Run(source).CompilationErrors.Select(static x => x.Id));
+        Assert.Empty(runner.WithAllowUnsafe().Run(source).CompilationErrors);
+        Assert.NotEmpty(runner.WithAllowUnsafe(false).Run(source).CompilationErrors);
+    }
+
+    // ------------------------------------------------------------
+    // Reference
+    // ------------------------------------------------------------
+
+    [Fact]
+    public void WhenDriverIsCreatedAgainThenPlatformReferencesAreReused()
+    {
+        var (_, first) = GeneratorTestRunner.For<MarkerGenerator>().CreateDriver(TargetSource);
+        var (_, second) = GeneratorTestRunner.For<MarkerGenerator>().CreateDriver(TargetSource);
+
+        Assert.NotEmpty(first.References);
+        Assert.Equal(first.References, second.References, ReferenceEqualityComparer.Instance);
+    }
+
+    [Fact]
+    public void WhenReferenceIsAddedThenSourceUsesItsType()
+    {
+        var directory = Directory.CreateTempSubdirectory(nameof(GeneratorTestRunnerTests));
+        try
+        {
+            var path = Path.Combine(directory.FullName, "Referenced.dll");
+            Assert.True(TestCompilation.Create("public class Referenced { }").Emit(path, cancellationToken: TestContext.Current.CancellationToken).Success);
+            var runner = GeneratorTestRunner.For<MarkerGenerator>();
+            var (_, defaults) = runner.CreateDriver(TargetSource);
+
+            var (_, compilation) = runner
+                .WithReference(new LocatedAssembly(path))
+                .WithReference(new LocatedAssembly(path))
+                .WithReference(new LocatedAssembly(string.Empty))
+                .WithReference(typeof(object).Assembly)
+                .CreateDriver(TargetSource);
+
+            Assert.Null(defaults.GetTypeByMetadataName("Referenced"));
+            Assert.NotNull(compilation.GetTypeByMetadataName("Referenced"));
+            Assert.Equal(defaults.References.Count() + 1, compilation.References.Count());
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     // ------------------------------------------------------------
@@ -201,7 +345,35 @@ public sealed class GeneratorTestRunnerTests
         var result = GeneratorTestRunner.For<MarkerGenerator>().Run(TargetSource);
 
         Assert.Null(result.FindGeneratedSource("Missing.g.cs"));
-        Assert.Equal(string.Empty, result.GeneratedSource("Missing.g.cs"));
+    }
+
+    [Theory]
+    [InlineData(TargetSource, "'Target.g.cs'")]
+    [InlineData(AttributeOnly, "none")]
+    public void WhenHintNameIsMissingThenGeneratedSourceThrows(string source, string generated)
+    {
+        var result = GeneratorTestRunner.For<MarkerGenerator>().Run(source);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => result.GeneratedSource("Missing.g.cs"));
+        Assert.Contains("'Missing.g.cs'", exception.Message, StringComparison.Ordinal);
+        Assert.EndsWith(generated, exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenGeneratorsAddSameTextWithSameHintNameThenSourceIsSingle()
+    {
+        var result = new GeneratorTestRunner(new MarkerGenerator(), new SameTextGenerator()).Run(TargetSource);
+
+        Assert.Contains("// generated for Target", result.SingleGeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenGeneratorsAddOtherTextWithSameHintNameThenRunThrows()
+    {
+        var runner = new GeneratorTestRunner(new MarkerGenerator(), new BrokenGenerator());
+
+        var exception = Assert.Throws<InvalidOperationException>(() => runner.Run(TargetSource));
+        Assert.Contains("'Target.g.cs'", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -259,6 +431,8 @@ public sealed class GeneratorTestRunnerTests
 
         Assert.NotEqual(result.FirstGeneratedText, result.SecondGeneratedText);
         Assert.Contains(result.OutputReasons, static x => x.IsChanged());
+        Assert.Single(result.FirstResult.GeneratedTrees);
+        Assert.Equal(2, result.SecondResult.GeneratedTrees.Length);
     }
 
     [Fact]
@@ -314,13 +488,90 @@ public sealed class GeneratorTestRunnerTests
     }
 
     [Fact]
-    public void WhenStepIsNotTrackedThenStepReasonsAreEmpty()
+    public void WhenEditRemovesTargetThenStepIsRemoved()
+    {
+        var result = GeneratorTestRunner.For<MarkerGenerator>()
+            .WithTracking()
+            .RunIncrementalEdit(TargetSource, AttributeOnly);
+
+        Assert.Equal([IncrementalStepRunReason.Removed], result.StepReasons("MarkerTarget"));
+    }
+
+    [Fact]
+    public void WhenStepIsNotTrackedThenStepReasonsThrows()
     {
         var result = GeneratorTestRunner.For<MarkerGenerator>()
             .WithTracking()
             .RunIncrementalEdit(TargetSource, TargetSource);
 
-        Assert.Empty(result.StepReasons("Missing"));
+        var exception = Assert.Throws<InvalidOperationException>(() => result.StepReasons("Missing"));
+        Assert.Contains("'Missing'", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("'MarkerTarget'", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenNoStepIsTrackedThenStepReasonsThrows()
+    {
+        var result = new GeneratorTestRunner(new WarningGenerator())
+            .WithTracking()
+            .RunIncrementalEdit(TargetSource, TargetSource);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => result.StepReasons("Missing"));
+        Assert.EndsWith("none", exception.Message, StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------
+    // Exception
+    // ------------------------------------------------------------
+
+    [Fact]
+    public void WhenGeneratorThrowsThenRunThrows()
+    {
+        var runner = new GeneratorTestRunner(new MarkerGenerator(), new ThrowingGenerator()).WithDiagnosticPrefix("TST").VerifyCompiles();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => runner.Run(TargetSource));
+
+        Assert.Contains("'ThrowingGenerator'", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("Broken generator", exception.Message, StringComparison.Ordinal);
+        Assert.IsType<NotSupportedException>(exception.InnerException);
+        Assert.Throws<InvalidOperationException>(() => runner.GetGeneratedSource(TargetSource));
+        Assert.Throws<InvalidOperationException>(() => runner.GetDiagnostics(TargetSource));
+        Assert.Throws<InvalidOperationException>(() => runner.GetProblems(TargetSource));
+    }
+
+    [Fact]
+    public void WhenGeneratorThrowsInInitializeThenRunThrows()
+    {
+        var runner = new GeneratorTestRunner(new InitializeThrowingGenerator());
+
+        var exception = Assert.Throws<InvalidOperationException>(() => runner.Run(TargetSource));
+
+        Assert.Contains("'InitializeThrowingGenerator'", exception.Message, StringComparison.Ordinal);
+        Assert.IsType<NotSupportedException>(exception.InnerException);
+    }
+
+    [Theory]
+    [InlineData(TargetSource, "[Marker] public class Added { }")]
+    [InlineData(AttributeOnly, "[Marker] public class Added { }")]
+    public void WhenGeneratorThrowsInEitherRunThenRunIncrementalThrows(string source, string addedSource)
+    {
+        var runner = new GeneratorTestRunner(new ThrowingGenerator()).WithTracking();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => runner.RunIncremental(source, addedSource));
+
+        Assert.IsType<NotSupportedException>(exception.InnerException);
+    }
+
+    [Theory]
+    [InlineData(TargetSource, AttributeOnly)]
+    [InlineData(AttributeOnly, TargetSource)]
+    public void WhenGeneratorThrowsInEitherRunThenRunIncrementalEditThrows(string source, string editedSource)
+    {
+        var runner = new GeneratorTestRunner(new ThrowingGenerator()).WithTracking();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => runner.RunIncrementalEdit(source, editedSource));
+
+        Assert.IsType<NotSupportedException>(exception.InnerException);
     }
 
     // ------------------------------------------------------------
@@ -342,25 +593,6 @@ public sealed class GeneratorTestRunnerTests
     }
 
     [Fact]
-    public void WhenGeneratorThrowsThenExceptionIsProblem()
-    {
-        var result = new GeneratorTestRunner(new ThrowingGenerator()).Run(TargetSource);
-
-        Assert.Equal(["CS8785"], result.Problems.Select(static x => x.Id));
-        Assert.IsType<InvalidOperationException>(Assert.Single(result.GeneratorExceptions));
-    }
-
-    [Fact]
-    public void WhenGeneratorThrowsThenPrefixKeepsException()
-    {
-        var diagnostics = new GeneratorTestRunner(new ThrowingGenerator())
-            .WithDiagnosticPrefix("TST")
-            .GetDiagnostics(TargetSource);
-
-        Assert.Equal("CS8785", Assert.Single(diagnostics).Id);
-    }
-
-    [Fact]
     public void WhenGeneratedFileWarnsThenWarningIsProblem()
     {
         var problems = new GeneratorTestRunner(new WarningGenerator()).GetProblems(TargetSource + "\npublic class User { public void M() { int unused; } }");
@@ -368,6 +600,22 @@ public sealed class GeneratorTestRunnerTests
         var warning = Assert.Single(problems);
         Assert.Equal("CS0168", warning.Id);
         Assert.EndsWith("Warning.g.cs", warning.Location.SourceTree!.FilePath, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenGeneratedFileWarnsAtNewerLevelThenWarningIsProblem()
+    {
+        var problems = new GeneratorTestRunner(new NewerWarningGenerator()).GetProblems(TargetSource);
+
+        Assert.Equal(["CS8981"], problems.Select(static x => x.Id));
+    }
+
+    [Fact]
+    public void WhenGeneratedFileHasErrorThenProblemIsNotRepeated()
+    {
+        var result = new GeneratorTestRunner(new BrokenGenerator()).Run(TargetSource);
+
+        Assert.Equal(result.CompilationErrors, result.Problems.Where(static x => x.Severity == DiagnosticSeverity.Error));
     }
 
     [Fact]
@@ -384,6 +632,30 @@ public sealed class GeneratorTestRunnerTests
         var problems = new GeneratorTestRunner(new UnformattedGenerator()).GetProblems(TargetSource);
 
         Assert.Equal(["TST0003", GeneratorTestResult.UnformattedMessageId], problems.Select(static x => x.Id));
+    }
+
+    [Theory]
+    [InlineData("Value {0}", true)]
+    [InlineData("{0} is a value", true)]
+    [InlineData("Value {{{0}}}", true)]
+    [InlineData("Value {{0}}", false)]
+    [InlineData("Value {name}", false)]
+    [InlineData("Value {", false)]
+    public void WhenArgumentsAreMissingThenOnlyPlaceholderIsProblem(string format, bool expected)
+    {
+        var problems = new GeneratorTestRunner(new FormatGenerator(format, DiagnosticSeverity.Warning)).GetProblems(TargetSource);
+
+        Assert.Equal(expected, problems.Any(static x => x.Id == GeneratorTestResult.UnformattedMessageId));
+        Assert.Single(problems, static x => x.Id == "TST0004");
+    }
+
+    [Fact]
+    public void WhenHiddenDiagnosticIsReportedThenProblemsAreEmpty()
+    {
+        var result = new GeneratorTestRunner(new FormatGenerator("Value", DiagnosticSeverity.Hidden)).Run(TargetSource);
+
+        Assert.Single(result.GeneratorDiagnostics);
+        Assert.Empty(result.Problems);
     }
 
     // ------------------------------------------------------------
@@ -428,6 +700,30 @@ public sealed class GeneratorTestRunnerTests
         }
     }
 
+    internal sealed class SameTextGenerator : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            var provider = context.SyntaxProvider
+                .ForAttributeWithMetadataName(
+                    "MarkerAttribute",
+                    static (_, _) => true,
+                    static (syntaxContext, _) => syntaxContext.TargetSymbol.Name);
+
+            context.RegisterSourceOutput(provider, static (production, name) =>
+                production.AddSource($"{name}.g.cs", SourceText.From($"// generated for {name}", Encoding.UTF8)));
+        }
+    }
+
+    internal sealed class NewerLanguageGenerator : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            context.RegisterPostInitializationOutput(static production =>
+                production.AddSource("Newer.g.cs", SourceText.From("public class Newer { public System.Collections.Generic.List<int> Values { get; } = [with(capacity: 4), 1, 2]; }", Encoding.UTF8)));
+        }
+    }
+
     internal sealed class ThrowingGenerator : IIncrementalGenerator
     {
         public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -438,8 +734,20 @@ public sealed class GeneratorTestRunnerTests
                     static (_, _) => true,
                     static (syntaxContext, _) => syntaxContext.TargetSymbol.Name);
 
-            context.RegisterSourceOutput(provider, static (_, _) => throw new InvalidOperationException("Broken generator"));
+            context.RegisterSourceOutput(provider.Collect(), static (_, names) =>
+            {
+                if (names.Length == 1)
+                {
+                    throw new NotSupportedException("Broken generator");
+                }
+            });
         }
+    }
+
+    internal sealed class InitializeThrowingGenerator : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context) =>
+            throw new NotSupportedException("Broken generator");
     }
 
     internal sealed class WarningGenerator : IIncrementalGenerator
@@ -448,6 +756,46 @@ public sealed class GeneratorTestRunnerTests
         {
             context.RegisterPostInitializationOutput(static production =>
                 production.AddSource("Warning.g.cs", SourceText.From("public class Generated { public void M() { int unused; } }", Encoding.UTF8)));
+        }
+    }
+
+    internal sealed class NewerWarningGenerator : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            context.RegisterPostInitializationOutput(static production =>
+                production.AddSource("Warning.g.cs", SourceText.From("public class generated { }", Encoding.UTF8)));
+        }
+    }
+
+    internal sealed class EmitErrorGenerator : IIncrementalGenerator
+    {
+        private const string Source =
+            """
+            public class Async
+            {
+                public async System.Threading.Tasks.Task M()
+                {
+                    System.Span<int> values = new int[1];
+                    await System.Threading.Tasks.Task.Yield();
+                    values[0] = 1;
+                }
+            }
+            """;
+
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            context.RegisterPostInitializationOutput(static production => production.AddSource("Async.g.cs", SourceText.From(Source, Encoding.UTF8)));
+        }
+    }
+
+    internal sealed class FormatGenerator(string format, DiagnosticSeverity severity) : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            var descriptor = new DiagnosticDescriptor("TST0004", "Format", format, "Usage", severity, isEnabledByDefault: true);
+
+            context.RegisterSourceOutput(context.CompilationProvider, (production, _) => production.ReportDiagnostic(Diagnostic.Create(descriptor, Location.None)));
         }
     }
 
@@ -499,6 +847,11 @@ public sealed class GeneratorTestRunnerTests
             context.RegisterSourceOutput(provider, static (production, value) =>
                 production.AddSource("Option.g.cs", SourceText.From($"// value={value}", Encoding.UTF8)));
         }
+    }
+
+    private sealed class LocatedAssembly(string location) : Assembly
+    {
+        public override string Location => location;
     }
 
     internal sealed class AdditionalTextGenerator : IIncrementalGenerator
