@@ -4,6 +4,7 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -86,6 +87,24 @@ internal static class AnalyzerConfigExtensions
         }
 
         return false;
+    }
+
+    public static string? GetBase64BuildProperty(this AnalyzerConfigOptions options, string key)
+    {
+        var value = options.GetBuildProperty<string>(key);
+        if (String.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        try
+        {
+            return Encoding.UTF8.GetString(Convert.FromBase64String(value));
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException($"AnalyzerConfig value for key '{key}' could not be converted from Base64. Value: '{value}'.", ex);
+        }
     }
 
     private static T ConvertValue<T>(string value)

@@ -34,13 +34,14 @@ public sealed class IncrementalRunResult
 
     public IReadOnlyList<IncrementalStepRunReason> StepReasons(string stepName)
     {
-        var stepNames = FirstResult.Results.Concat(SecondResult.Results).SelectMany(static x => x.TrackedSteps.Keys).ToHashSet(StringComparer.Ordinal);
+        var results = GeneratorTestRunner.SelectResults(SecondResult).ToList();
+        var stepNames = GeneratorTestRunner.SelectResults(FirstResult).Concat(results).SelectMany(static x => x.TrackedSteps.Keys).ToHashSet(StringComparer.Ordinal);
         if (!stepNames.Contains(stepName))
         {
             throw new InvalidOperationException($"Step '{stepName}' is not tracked. Tracked steps: {(stepNames.Count > 0 ? String.Join(", ", stepNames.Select(static x => $"'{x}'")) : "none")}");
         }
 
-        return SecondResult.Results
+        return results
             .SelectMany(x => x.TrackedSteps.TryGetValue(stepName, out var steps) ? steps : [])
             .SelectMany(static x => x.Outputs)
             .Select(static x => x.Reason)

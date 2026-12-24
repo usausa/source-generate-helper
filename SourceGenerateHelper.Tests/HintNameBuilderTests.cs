@@ -232,4 +232,49 @@ public sealed class HintNameBuilderTests
             });
         }
     }
+
+    //-----------------------------------------------------------------------
+    // Collision
+    //-----------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("A.g.cs B.g.cs", "")]
+    [InlineData("A.g.cs A.g.cs", "")]
+    [InlineData("a.g.cs A.g.cs", "a.g.cs:0:1")]
+    [InlineData("A.g.cs a.g.cs", "a.g.cs:1:0")]
+    [InlineData("aB.g.cs Ab.g.cs AB.g.cs", "Ab.g.cs:1:2 aB.g.cs:0:2")]
+    [InlineData("a.g.cs A.g.cs a.g.cs A.g.cs", "a.g.cs:0:1")]
+    [InlineData("b.g.cs A.g.cs B.g.cs a.g.cs c.g.cs", "a.g.cs:3:1 b.g.cs:0:2")]
+    public void CollisionsAreThoseThatDifferOnlyInCase(string names, string expected)
+    {
+        var items = names.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(static (x, i) => (HintName: x, Index: i)).ToList();
+
+        var collisions = HintNameBuilder.FindCollisions(items, static x => x.HintName);
+
+        Assert.Equal(expected, String.Join(" ", collisions.Select(static x => $"{x.Key}:{x.Value.Item.Index}:{x.Value.Other.Index}")));
+    }
+
+    [Fact]
+    public void SourcesOfTheRestAreAdded()
+    {
+        string[] names = ["aB.g.cs", "Ab.g.cs", "AB.g.cs", "Other.g.cs"];
+        var collisions = HintNameBuilder.FindCollisions(names, static x => x);
+
+        var result = new GeneratorTestRunner(new NameFileGenerator(names.Where(x => !collisions.ContainsKey(x)))).Run(TypeSource);
+
+        Assert.Equal(["AB.g.cs", "Other.g.cs"], result.GeneratedSources.Keys.Order(StringComparer.Ordinal));
+    }
+
+    internal sealed class NameFileGenerator(IEnumerable<string> names) : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context) =>
+            context.RegisterSourceOutput(context.CompilationProvider, (production, _) =>
+            {
+                foreach (var name in names)
+                {
+                    production.AddSource(name, SourceText.From("// generated", Encoding.UTF8));
+                }
+            });
+    }
 }

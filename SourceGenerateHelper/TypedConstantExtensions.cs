@@ -85,6 +85,49 @@ internal static class TypedConstantExtensions
         return true;
     }
 
+    public static bool IsDefinedEnumValue(this TypedConstant constant)
+    {
+        if ((constant.Type is not INamedTypeSymbol { TypeKind: TypeKind.Enum } type) || (constant.Value is null))
+        {
+            return true;
+        }
+
+        var value = ToBits(constant.Value);
+        var all = 0UL;
+        foreach (var member in type.GetMembers())
+        {
+            if (member is IFieldSymbol { ConstantValue: { } memberValue })
+            {
+                var bits = ToBits(memberValue);
+                if (bits == value)
+                {
+                    return true;
+                }
+
+                if ((bits & ~value) == 0)
+                {
+                    all |= bits;
+                }
+            }
+        }
+
+        return (all == value) && type.HasAttribute("System.FlagsAttribute");
+    }
+
+    private static ulong ToBits(object value) =>
+        value switch
+        {
+            sbyte x => unchecked((ulong)x),
+            byte x => x,
+            short x => unchecked((ulong)x),
+            ushort x => x,
+            int x => unchecked((ulong)x),
+            uint x => x,
+            long x => unchecked((ulong)x),
+            ulong x => x,
+            _ => 0
+        };
+
     // ------------------------------------------------------------
     // Convert
     // ------------------------------------------------------------

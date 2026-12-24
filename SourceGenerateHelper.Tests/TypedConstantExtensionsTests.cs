@@ -509,4 +509,85 @@ public sealed class TypedConstantExtensionsTests
     {
         Assert.Equal("global::Sample.B", GetConstant("CEnum").ToCSharpExpression(GetSpecialType(SpecialType.System_Object)));
     }
+
+    // ------------------------------------------------------------
+    // Enum value
+    // ------------------------------------------------------------
+
+    [Theory]
+    [InlineData("int", "", "1", true)]
+    [InlineData("int", "", "3", false)]
+    [InlineData("int", "", "-1", true)]
+    [InlineData("int", "", "-2", false)]
+    [InlineData("int", "[Flags]", "3", true)]
+    [InlineData("int", "[Flags]", "0", true)]
+    [InlineData("byte", "", "2", true)]
+    [InlineData("byte", "[Flags]", "3", true)]
+    [InlineData("byte", "[Flags]", "8", false)]
+    [InlineData("sbyte", "", "-1", true)]
+    [InlineData("sbyte", "", "-2", false)]
+    [InlineData("short", "", "-3", false)]
+    [InlineData("ushort", "", "2", true)]
+    [InlineData("ushort", "", "4", false)]
+    [InlineData("uint", "", "4294967295", true)]
+    [InlineData("uint", "", "4294967294", false)]
+    [InlineData("long", "", "-1", true)]
+    [InlineData("long", "", "-2", false)]
+    [InlineData("ulong", "", "18446744073709551615", true)]
+    [InlineData("ulong", "", "18446744073709551614", false)]
+    public void EnumValueIsDefined(string underlying, string attribute, string value, bool expected)
+    {
+        var members = underlying switch
+        {
+            "byte" => "A = 1, B = 2",
+            "ushort" => "A = 1, B = 2",
+            "uint" => "A = 1, B = 2, C = uint.MaxValue",
+            "ulong" => "A = 1, B = 2, C = ulong.MaxValue",
+            _ => attribute.Length > 0 ? "A = 1, B = 2" : "A = 1, B = 2, C = -1"
+        };
+        var constant = GetArgument($"{attribute} public enum E : {underlying} {{ {members} }}", "E", $"(E)({value})");
+
+        Assert.Equal(expected, constant.IsDefinedEnumValue());
+    }
+
+    [Theory]
+    [InlineData("A = 1, AB = 3", "3", true)]
+    [InlineData("A = 1, AB = 3", "2", false)]
+    [InlineData("A = 1, CD = 6", "7", true)]
+    [InlineData("A = 1, CD = 6", "5", false)]
+    [InlineData("AB = 3, BC = 6", "7", true)]
+    [InlineData("A = 1, B = 2, C = 4, All = 7", "3", true)]
+    [InlineData("A = 1, All = ~0", "-1", true)]
+    [InlineData("A = 1, All = ~0", "4", false)]
+    public void CombinationOfMembersIsDefined(string members, string value, bool expected)
+    {
+        var constant = GetArgument($"[Flags] public enum E {{ {members} }}", "E", $"(E)({value})");
+
+        Assert.Equal(expected, constant.IsDefinedEnumValue());
+    }
+
+    [Theory]
+    [InlineData("int", "5")]
+    [InlineData("string", "null")]
+    [InlineData("Type", "typeof(int)")]
+    [InlineData("object", "null")]
+    [InlineData("int[]", "new[] { 1 }")]
+    public void OtherValueIsDefined(string type, string value)
+    {
+        Assert.True(GetArgument(string.Empty, type, value).IsDefinedEnumValue());
+    }
+
+    [Fact]
+    public void ValueWithErrorIsDefined()
+    {
+        var constant = GetArgument("public enum E { A = 1 }", "E", "(E)\"x\"");
+
+        Assert.Equal(TypedConstantKind.Error, constant.Kind);
+        Assert.Equal("E", constant.Type?.Name);
+        Assert.True(constant.IsDefinedEnumValue());
+    }
+
+    private static TypedConstant GetArgument(string declaration, string type, string value) =>
+        TestCompilation.Create($"using System; {declaration} public sealed class MarkAttribute : Attribute {{ public MarkAttribute({type} v) {{ }} }} [Mark({value})] public class Target {{ }}")
+            .GetTypeByMetadataName("Target")!.GetAttributes()[0].ConstructorArguments[0];
 }

@@ -2,7 +2,9 @@ namespace SourceGenerateHelper;
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -89,42 +91,65 @@ internal static class SymbolExtensions
         return types;
     }
 
-    public static bool HasFullyQualifiedMetadataName(this ITypeSymbol? type, string fullyQualifiedMetadataName)
+    public static bool HasFullyQualifiedMetadataName(this ITypeSymbol? type, string fullyQualifiedMetadataName) =>
+        HasFullName(type, fullyQualifiedMetadataName, true);
+
+    public static bool CanBeNamedWithin(this ITypeSymbol type, ISymbol within, Compilation compilation)
     {
-        if ((type is not INamedTypeSymbol named) || (named.TypeKind == TypeKind.Error))
+        switch (type)
         {
-            return false;
+            case IArrayTypeSymbol array:
+                return array.ElementType.CanBeNamedWithin(within, compilation);
+            case INamedTypeSymbol named:
+                for (var current = named; current is not null; current = current.ContainingType)
+                {
+                    if (!HasName(current) || !IsAccessibleWithin(current, within, compilation))
+                    {
+                        return false;
+                    }
+
+                    foreach (var argument in current.TypeArguments)
+                    {
+                        if (!argument.CanBeNamedWithin(within, compilation) && !current.IsUnboundGenericType &&
+                            ((current.TypeKind != TypeKind.Error) || (argument is not IErrorTypeSymbol { Name.Length: 0 })))
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                return true;
+            default:
+                return type.TypeKind is not (TypeKind.Pointer or TypeKind.FunctionPointer);
         }
-
-        var end = fullyQualifiedMetadataName.Length;
-        var current = named;
-        while (true)
-        {
-            if (!EndsWith(fullyQualifiedMetadataName, end, current.MetadataName))
-            {
-                return false;
-            }
-
-            end -= current.MetadataName.Length;
-            if (current.ContainingType is null)
-            {
-                break;
-            }
-
-            if ((end == 0) || (fullyQualifiedMetadataName[end - 1] != '+'))
-            {
-                return false;
-            }
-
-            end--;
-            current = current.ContainingType;
-        }
-
-        return EndsWithNamespace(fullyQualifiedMetadataName, end, current.ContainingNamespace);
     }
 
-    public static bool CanBeNamedWithin(this ITypeSymbol type, ISymbol within, Compilation compilation) =>
-        type.HasGlobalName() && compilation.IsSymbolAccessibleWithin(type, within);
+    private static bool HasName(INamedTypeSymbol type)
+    {
+        var name = type.Name;
+        for (var i = 0; i < name.Length; i++)
+        {
+            if ((name[i] is not ((>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or '_')) && ((i == 0) || (name[i] is not (>= '0' and <= '9'))))
+            {
+                return type.CanBeReferencedByName;
+            }
+        }
+
+        return name.Length > 0;
+    }
+
+    private static bool IsAccessibleWithin(INamedTypeSymbol type, ISymbol within, Compilation compilation) =>
+        type.DeclaredAccessibility switch
+        {
+            Accessibility.Public => true,
+            Accessibility.Internal or Accessibility.ProtectedOrInternal when SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly) => !type.IsFileLocal,
+            Accessibility.NotApplicable when type.TypeKind == TypeKind.Error => !IsFromMissingAssembly(type),
+            _ => (SymbolEqualityComparer.Default.Equals(type.ContainingType, within) || compilation.IsSymbolAccessibleWithin(type, within)) &&
+                 !type.MetadataName.StartsWith("<", StringComparison.Ordinal)
+        };
+
+    private static bool IsFromMissingAssembly(INamedTypeSymbol type) =>
+        type is { ContainingAssembly: not ISourceAssemblySymbol, ContainingModule.Locations.IsEmpty: true };
 
     internal static bool HasGlobalName(this ITypeSymbol type)
     {
@@ -167,6 +192,55 @@ internal static class SymbolExtensions
             INamedTypeSymbol { IsUnboundGenericType: true, OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } => "global::System.Nullable<>",
             _ => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
         };
+
+    public static string ToTypeOfExpression(this ITypeSymbol type)
+    {
+        var name = type.ToTypeOfName();
+        return (name.Length > 0) && (name[name.Length - 1] == '?') && (type is INamedTypeSymbol nullable) && (nullable.TypeArguments[0].TypeKind == TypeKind.Error)
+            ? $"typeof({name}[]).GetElementType()!"
+            : $"typeof({name})";
+    }
+
+    public static bool ContainsType(this ITypeSymbol type, Func<ITypeSymbol, bool> predicate)
+    {
+        if (predicate(type))
+        {
+            return true;
+        }
+
+        switch (type)
+        {
+            case INamedTypeSymbol named:
+                if ((named.Arity > 0) && !named.IsUnboundGenericType)
+                {
+                    foreach (var argument in named.TypeArguments)
+                    {
+                        if (argument.ContainsType(predicate))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                return (named.ContainingType is { } containingType) && containingType.ContainsType(predicate);
+            case IArrayTypeSymbol array:
+                return array.ElementType.ContainsType(predicate);
+            case IPointerTypeSymbol pointer:
+                return pointer.PointedAtType.ContainsType(predicate);
+            case IFunctionPointerTypeSymbol functionPointer:
+                foreach (var parameter in functionPointer.Signature.Parameters)
+                {
+                    if (parameter.Type.ContainsType(predicate))
+                    {
+                        return true;
+                    }
+                }
+
+                return functionPointer.Signature.ReturnType.ContainsType(predicate);
+            default:
+                return false;
+        }
+    }
 
     // ------------------------------------------------------------
     // Nullable
@@ -227,7 +301,7 @@ internal static class SymbolExtensions
             if (constructed
                 ? (current.ToDisplayString() == name) ||
                   (current.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == $"global::{name}")
-                : HasFullName(current, name) ||
+                : HasFullName(current, name, false) ||
                   (!qualified && (current.ToDisplayString() == name)))
             {
                 return true;
@@ -254,10 +328,10 @@ internal static class SymbolExtensions
         {
             var definition = iface.OriginalDefinition;
             if (qualified
-                ? HasFullName(definition, name) ||
+                ? HasFullName(definition, name, false) ||
                   (display && ((definition.ToDisplayString() == name) ||
                                (definition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == $"global::{name}")))
-                : definition.MetadataName == name)
+                : IndexOfTypeName(name, name.Length, definition, true) == 0)
             {
                 return true;
             }
@@ -309,7 +383,7 @@ internal static class SymbolExtensions
             foreach (var member in types[i].GetMembers())
             {
                 if ((member is IPropertySymbol { IsStatic: false, IsIndexer: false, DeclaredAccessibility: Accessibility.Public } property) &&
-                    !HasPublicMember(types, i, property.Name))
+                    !IsHiddenOrAmbiguous(types, i, property.Name, true))
                 {
                     properties.Add(property);
                 }
@@ -322,7 +396,7 @@ internal static class SymbolExtensions
     private static List<ITypeSymbol> GetTypeAndBases(ITypeSymbol type)
     {
         var types = new List<ITypeSymbol>();
-        for (var current = type; current is not null; current = current.BaseType)
+        for (var current = type; (current is not null) && (current.SpecialType != SpecialType.System_Object); current = current.BaseType)
         {
             types.Add(current);
         }
@@ -338,13 +412,81 @@ internal static class SymbolExtensions
         return types;
     }
 
-    private static bool HasPublicMember(List<ITypeSymbol> types, int count, string name)
+    public static IReadOnlyList<IPropertySymbol> GetInstanceProperties(this ITypeSymbol type, bool includeStatic = false)
     {
+        var types = type.TypeKind == TypeKind.Interface ? GetInterfaceAndBases(type) : GetTypeAndBases(type);
+        var properties = new List<IPropertySymbol>();
+        for (var i = types.Count - 1; i >= 0; i--)
+        {
+            foreach (var member in types[i].GetMembers())
+            {
+                if ((member is IPropertySymbol { CanBeReferencedByName: true } property) && (includeStatic || !property.IsStatic) &&
+                    !IsHiddenOrAmbiguous(types, i, property.Name, false))
+                {
+                    properties.Add(property);
+                }
+            }
+        }
+
+        return properties;
+    }
+
+    private static List<ITypeSymbol> GetInterfaceAndBases(ITypeSymbol type)
+    {
+        var types = new List<ITypeSymbol>();
+        AddInterface(types, type);
+        return types;
+    }
+
+    private static void AddInterface(List<ITypeSymbol> types, ITypeSymbol type)
+    {
+        foreach (var baseInterface in type.Interfaces)
+        {
+            if (!types.Contains(baseInterface, SymbolEqualityComparer.Default))
+            {
+                AddInterface(types, baseInterface);
+            }
+        }
+
+        types.Insert(0, type);
+    }
+
+    private static bool IsHiddenOrAmbiguous(List<ITypeSymbol> types, int index, string name, bool publicOnly)
+    {
+        var count = types[index].TypeKind == TypeKind.Interface ? types.Count : index;
         for (var i = 0; i < count; i++)
         {
-            foreach (var member in types[i].GetMembers(name))
+            if ((i != index) && HasMember(types[i], name, publicOnly) &&
+                ((i < index) || !types[index].AllInterfaces.Contains((INamedTypeSymbol)types[i], SymbolEqualityComparer.Default)))
             {
-                if (member.DeclaredAccessibility == Accessibility.Public)
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasMember(ITypeSymbol type, string name, bool publicOnly)
+    {
+        foreach (var member in type.GetMembers(name))
+        {
+            if ((member.DeclaredAccessibility == Accessibility.Public) ||
+                (!publicOnly && (member.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool HasRequiredMembers(this ITypeSymbol type)
+    {
+        for (var current = type; current is { SpecialType: SpecialType.None }; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true })
                 {
                     return true;
                 }
@@ -384,6 +526,46 @@ internal static class SymbolExtensions
     // Attribute
     // ------------------------------------------------------------
 
+    public static ImmutableArray<AttributeData> GetAttributes(this ISymbol symbol, bool inherit)
+    {
+        var attributes = symbol.GetAttributes();
+        for (var current = inherit ? GetInherited(symbol) : null; current is not null; current = GetInherited(current))
+        {
+            attributes = AddInheritedAttributes(attributes, current.GetAttributes());
+        }
+
+        return attributes;
+    }
+
+    private static ISymbol? GetInherited(ISymbol symbol) =>
+        symbol.Kind switch
+        {
+            SymbolKind.NamedType => ((INamedTypeSymbol)symbol).BaseType,
+            SymbolKind.Parameter => (GetOverridden(symbol.ContainingSymbol) as IMethodSymbol)?.Parameters[((IParameterSymbol)symbol).Ordinal],
+            _ => symbol.IsOverride ? GetOverridden(symbol) : null
+        };
+
+    private static ImmutableArray<AttributeData> AddInheritedAttributes(ImmutableArray<AttributeData> attributes, ImmutableArray<AttributeData> inherited)
+    {
+        foreach (var attribute in inherited)
+        {
+            var usage = GetAttributeUsage(attribute);
+            if (GetUsageValue(usage, "Inherited", true) &&
+                (GetUsageValue(usage, "AllowMultiple", false) || !attributes.Any(x => SymbolEqualityComparer.Default.Equals(x.AttributeClass, attribute.AttributeClass))))
+            {
+                attributes = attributes.Add(attribute);
+            }
+        }
+
+        return attributes;
+    }
+
+    private static AttributeData? GetAttributeUsage(AttributeData attribute) =>
+        attribute.AttributeClass?.FindAttribute("System.AttributeUsageAttribute");
+
+    private static bool GetUsageValue(AttributeData? usage, string name, bool defaultValue) =>
+        (usage is not null) && usage.TryGetNamedArgument<bool>(name, out var value) ? value : defaultValue;
+
     public static AttributeData? FindAttribute(this ISymbol symbol, string fullyQualifiedMetadataName)
     {
         foreach (var attribute in symbol.GetAttributes())
@@ -397,18 +579,83 @@ internal static class SymbolExtensions
         return null;
     }
 
+    public static AttributeData? FindAttribute(this ISymbol symbol, string fullyQualifiedMetadataName, bool inherit) =>
+        symbol.FindAttribute(fullyQualifiedMetadataName) ??
+        (inherit && (GetInherited(symbol) is { } inherited) ? FindInheritedAttribute(inherited, fullyQualifiedMetadataName) : null);
+
+    private static AttributeData? FindInheritedAttribute(ISymbol inherited, string fullyQualifiedMetadataName)
+    {
+        for (var current = inherited; current is not null; current = GetInherited(current))
+        {
+            if (current.FindAttribute(fullyQualifiedMetadataName) is { } attribute)
+            {
+                return GetUsageValue(GetAttributeUsage(attribute), "Inherited", true) ? attribute : null;
+            }
+        }
+
+        return null;
+    }
+
     public static bool HasAttribute(this ISymbol symbol, string fullyQualifiedMetadataName) =>
         symbol.FindAttribute(fullyQualifiedMetadataName) is not null;
+
+    public static bool HasAttribute(this ISymbol symbol, string fullyQualifiedMetadataName, bool inherit) =>
+        symbol.FindAttribute(fullyQualifiedMetadataName, inherit) is not null;
 
     public static bool IsObsolete(this ISymbol symbol) =>
         symbol.IsObsolete(out _);
 
     public static bool IsObsolete(this ISymbol symbol, out bool isError)
     {
+        var isObsolete = HasObsoleteAttribute(symbol, out isError);
+
+        if (!isError && symbol.IsOverride && (GetFirstDeclaration(symbol) is { } declaration))
+        {
+            isObsolete |= HasObsoleteAttribute(declaration, out isError);
+        }
+
+        if (!isError && (GetObsoleteContainer(symbol) is { } container))
+        {
+            isObsolete |= container.IsObsolete(out isError);
+        }
+
+        return isObsolete;
+    }
+
+    private static bool HasObsoleteAttribute(ISymbol symbol, out bool isError)
+    {
         var attribute = symbol.FindAttribute("System.ObsoleteAttribute");
         isError = (attribute is not null) && attribute.TryGetConstructorArgument<bool>(1, out var error) && error;
         return attribute is not null;
     }
+
+    private static ISymbol? GetFirstDeclaration(ISymbol symbol)
+    {
+        var declaration = GetOverridden(symbol);
+        while ((declaration is not null) && declaration.IsOverride)
+        {
+            declaration = GetOverridden(declaration);
+        }
+
+        return declaration;
+    }
+
+    private static ISymbol? GetOverridden(ISymbol symbol) =>
+        symbol.Kind switch
+        {
+            SymbolKind.Property => ((IPropertySymbol)symbol).OverriddenProperty,
+            SymbolKind.Method => ((IMethodSymbol)symbol).OverriddenMethod,
+            SymbolKind.Event => ((IEventSymbol)symbol).OverriddenEvent,
+            _ => null
+        };
+
+    private static ISymbol? GetObsoleteContainer(ISymbol symbol) =>
+        symbol.Kind switch
+        {
+            SymbolKind.Method => ((IMethodSymbol)symbol).AssociatedSymbol,
+            SymbolKind.NamedType => symbol.ContainingType,
+            _ => null
+        };
 
     // ------------------------------------------------------------
     // Parameter
@@ -487,27 +734,9 @@ internal static class SymbolExtensions
     private static string RemoveGlobalPrefix(string name) =>
         name.StartsWith("global::", StringComparison.Ordinal) ? name.Substring("global::".Length) : name;
 
-    private static bool EndsWith(string text, int end, string value) =>
-        (end >= value.Length) && (String.CompareOrdinal(text, end - value.Length, value, 0, value.Length) == 0);
-
-    private static bool EndsWithNamespace(string text, int end, INamespaceSymbol? ns)
+    private static bool HasFullName(ITypeSymbol? type, string name, bool isMetadataName)
     {
-        for (var current = ns; (current is not null) && !current.IsGlobalNamespace; current = current.ContainingNamespace)
-        {
-            if ((end == 0) || (text[end - 1] != '.') || !EndsWith(text, end - 1, current.Name))
-            {
-                return false;
-            }
-
-            end -= current.Name.Length + 1;
-        }
-
-        return end == 0;
-    }
-
-    private static bool HasFullName(ITypeSymbol type, string name)
-    {
-        if ((type is not INamedTypeSymbol named) || (named.TypeKind == TypeKind.Error))
+        if (type is not INamedTypeSymbol named)
         {
             return false;
         }
@@ -516,33 +745,94 @@ internal static class SymbolExtensions
         var current = named;
         while (true)
         {
-            var generic = current.Arity > 0;
-            if (generic && ((end == 0) || (name[end - 1] is not (>= '0' and <= '9'))))
+            end = IndexOfTypeName(name, end, current, isMetadataName);
+            if (end < 0)
             {
                 return false;
             }
 
-            var text = generic ? current.MetadataName : current.Name;
-            if (!EndsWith(name, end, text))
+            if (current.ContainingType is not { } containingType)
             {
-                return false;
+                return EndsWithNamespace(name, end, current.ContainingNamespace) && (named.TypeKind != TypeKind.Error);
             }
 
-            end -= text.Length;
-            if (current.ContainingType is null)
-            {
-                break;
-            }
-
-            if ((end == 0) || (name[end - 1] is not ('.' or '+')))
+            if ((end == 0) || ((name[end - 1] != '+') && (isMetadataName || (name[end - 1] != '.'))))
             {
                 return false;
             }
 
             end--;
-            current = current.ContainingType;
+            current = containingType;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int IndexOfTypeName(string text, int end, INamedTypeSymbol type, bool isMetadataName)
+    {
+        var nameEnd = (end > 0) && (text[end - 1] is >= '0' and <= '9') ? IndexOfArity(text, end, type.Arity) : end;
+        if (nameEnd < 0)
+        {
+            return -1;
         }
 
-        return EndsWithNamespace(name, end, current.ContainingNamespace);
+        var name = type.Name;
+        if (((nameEnd > 0) && (name.Length > 0) && (text[nameEnd - 1] != name[name.Length - 1])) || !EndsWith(text, nameEnd, name))
+        {
+            return -1;
+        }
+
+        if (nameEnd == end)
+        {
+            if (type.Arity > 0)
+            {
+                return -1;
+            }
+
+            if (!isMetadataName)
+            {
+                return end - name.Length;
+            }
+        }
+
+        var metadataName = type.MetadataName;
+        return (metadataName.Length == end - nameEnd + name.Length) || EndsWith(text, end, metadataName) ? end - metadataName.Length : -1;
+    }
+
+    private static int IndexOfArity(string text, int end, int arity)
+    {
+        if (arity == 0)
+        {
+            return end;
+        }
+
+        for (; arity > 0; arity /= 10)
+        {
+            if ((end == 0) || (text[end - 1] != '0' + (arity % 10)))
+            {
+                return -1;
+            }
+
+            end--;
+        }
+
+        return (end > 0) && (text[end - 1] == '`') ? end - 1 : -1;
+    }
+
+    private static bool EndsWith(string text, int end, string value) =>
+        (end >= value.Length) && (String.CompareOrdinal(text, end - value.Length, value, 0, value.Length) == 0);
+
+    private static bool EndsWithNamespace(string text, int end, INamespaceSymbol? ns)
+    {
+        for (var current = ns; current is { Name: { Length: > 0 } name }; current = current.ContainingNamespace)
+        {
+            if ((end == 0) || (text[end - 1] != '.') || !EndsWith(text, end - 1, name))
+            {
+                return false;
+            }
+
+            end -= name.Length + 1;
+        }
+
+        return end == 0;
     }
 }

@@ -222,4 +222,26 @@ public sealed class PartialMemberExtensionsTests
         Assert.Equal("get init", Accessors("Init"));
         Assert.Equal("get private set", Accessors("PrivateSet"));
     }
+
+    [Theory]
+    [InlineData("<T>", "")]
+    [InlineData("<T> where T : class", " where T : class")]
+    [InlineData("<T> where T : class?", " where T : class?")]
+    [InlineData("<T> where T : struct", " where T : struct")]
+    [InlineData("<T> where T : unmanaged", " where T : unmanaged")]
+    [InlineData("<T> where T : notnull", " where T : notnull")]
+    [InlineData("<T> where T : new()", " where T : new()")]
+    [InlineData("<T> where T : allows ref struct", " where T : allows ref struct")]
+    [InlineData("<T, U> where U : T", " where U : T")]
+    [InlineData("<T, U, V> where T : class, System.IDisposable, new() where V : struct", " where T : class, global::System.IDisposable, new() where V : struct")]
+    [InlineData("<T> where T : System.IComparable<string?>", " where T : global::System.IComparable<string?>")]
+    [InlineData("<T> where T : System.IDisposable?", " where T : global::System.IDisposable?")]
+    [InlineData("<@event> where @event : struct", " where @event : struct")]
+    [InlineData("<@record> where @record : struct", " where @record : struct")]
+    public void ConstraintClausesRepeatDefinition(string definition, string expected)
+    {
+        var type = TestCompilation.Create($"#nullable enable\npublic class Target{definition} {{ }}").GlobalNamespace.GetTypeMembers("Target").Single();
+
+        Assert.Equal(expected, type.TypeParameters.GetConstraintClauses());
+    }
 }

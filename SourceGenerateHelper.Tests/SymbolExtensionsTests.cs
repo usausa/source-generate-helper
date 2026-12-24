@@ -1,5 +1,8 @@
 namespace SourceGenerateHelper.Tests;
 
+using System.Reflection;
+using System.Reflection.Emit;
+
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -716,7 +719,7 @@ public sealed class SymbolExtensionsTests
 
     [Theory]
     [InlineData("Hiding", "Hidden.ByInternal, Hidden.ByPrivate")]
-    [InlineData("ILeaf", "ILeaf.Name, ILeaf.Replaced, IRoot.Id, IOther.Count")]
+    [InlineData("ILeaf", "ILeaf.Name, ILeaf.Replaced, IOther.Count")]
     [InlineData("Other", "Other.Own")]
     public void GetAllPublicPropertiesExcludesHiddenByPublicMember(string metadataName, string expected)
     {
@@ -981,11 +984,73 @@ public sealed class SymbolExtensionsTests
     [InlineData("MyNs.Outer+Inner", "+Inner", false)]
     [InlineData("MyNs.Outer+Inner", "Inner", false)]
     [InlineData("MyNs.Container`1+Inner", "MyNs.Container`1+Inner", true)]
+    [InlineData("MyNs.Container`1+Inner", "MyNs.Container+Inner", false)]
+    [InlineData("MyNs.Container`1+Inner", "MyNs.Container`2+Inner", false)]
+    [InlineData("System.Collections.Generic.List`1", "System.Collections.Generic.List", false)]
+    [InlineData("System.Collections.Generic.List`1", "System.Collections.Generic.List1", false)]
+    [InlineData("System.Collections.Generic.List`1", "System.Collections.Generic.List+1", false)]
+    [InlineData("System.Collections.Generic.List`1", "System.Collections.Generic.List`2", false)]
+    [InlineData("System.Collections.Generic.List`1", "System.Collections.Generic.List`01", false)]
+    [InlineData("System.Func`1", "System.Func`11", false)]
+    [InlineData("System.Func`11", "System.Func`1", false)]
+    [InlineData("System.Func`11", "System.Func`11", true)]
+    [InlineData("System.Func`11", "System.Func`12", false)]
+    [InlineData("System.IComparable", "System.IComparable`1", false)]
+    [InlineData("System.IComparable`1", "System.IComparable", false)]
+    [InlineData("System.Numerics.Vector2", "System.Numerics.Vector2", true)]
+    [InlineData("System.Numerics.Vector2", "System.Numerics.Vector`2", false)]
+    [InlineData("System.Numerics.Vector2", "System.Numerics.Vector3", false)]
+    [InlineData("MyNs.Outer", "MyNs.Outer`", false)]
+    [InlineData("MyNs.Outer", "MyNs.Outer`0", false)]
+    [InlineData("MyNs.Outer", "10", false)]
+    [InlineData("System.Collections.Generic.List`1", "1", false)]
+    [InlineData("System.Func`11", "1", false)]
+    [InlineData("MyNs.Outer", "", false)]
     public void HasFullyQualifiedMetadataNameComparesNames(string metadataName, string name, bool expected)
     {
         var compilation = TestCompilation.Create(NameSource);
 
         Assert.Equal(expected, compilation.GetTypeByMetadataName(metadataName).HasFullyQualifiedMetadataName(name));
+    }
+
+    [Theory]
+    [InlineData("Plain", "Plain")]
+    [InlineData("Plain", "Plain`1")]
+    [InlineData("Plain`2", "Plain`2")]
+    [InlineData("Plain`2", "Plain`2`1")]
+    [InlineData("Plain`2", "Plain`1")]
+    [InlineData("Plain`2", "Plain")]
+    public void HasFullyQualifiedMetadataNameIgnoresGenericTypeWithoutArityInName(string metadataName, string name)
+    {
+        var reference = CreateReferenceOfType(metadataName, "T");
+        var library = (IAssemblySymbol)TestCompilation.Create("class Own { }").AddReferences(reference).GetAssemblyOrModuleSymbol(reference)!;
+        var type = library.GlobalNamespace.GetTypeMembers().Single(x => x.MetadataName == metadataName);
+
+        Assert.Equal(1, type.Arity);
+        Assert.False(type.HasFullyQualifiedMetadataName(name));
+    }
+
+    [Theory]
+    [InlineData("file class Local { }", "Local")]
+    [InlineData("file class Local<T> { }", "Local`1")]
+    public void HasFullyQualifiedMetadataNameTakesPrefixOfFileLocalType(string source, string name)
+    {
+        var type = TestCompilation.Create(source).Assembly.GlobalNamespace.GetTypeMembers("Local").Single();
+
+        Assert.True(type.HasFullyQualifiedMetadataName(type.MetadataName));
+        Assert.False(type.HasFullyQualifiedMetadataName(name));
+        Assert.False(type.HasFullyQualifiedMetadataName($"X{type.MetadataName[1..]}"));
+    }
+
+    [Fact]
+    public void HasFullyQualifiedMetadataNameTakesExtensionBlock()
+    {
+        var compilation = TestCompilation.Create("public static class Extensions { extension(string value) { public int Size => value.Length; } }");
+        var type = compilation.GetTypeByMetadataName("Extensions")!.GetTypeMembers().Single();
+
+        Assert.Empty(type.Name);
+        Assert.True(type.HasFullyQualifiedMetadataName($"Extensions+{type.MetadataName}"));
+        Assert.False(type.HasFullyQualifiedMetadataName("Extensions+"));
     }
 
     [Fact]
@@ -1140,6 +1205,9 @@ public sealed class SymbolExtensionsTests
     [InlineData("DerivedFromGenericRoot", "GenericRoot`1", true)]
     [InlineData("DerivedFromGenericRoot", "GenericRoot", false)]
     [InlineData("DerivedFromGenericRoot", "GenericRoot1", false)]
+    [InlineData("DerivedFromRoot", "Root`", false)]
+    [InlineData("DerivedFromRoot", "Root`0", false)]
+    [InlineData("MyNs.DerivedFromInner", "MyNs.Outer+Inner`0", false)]
     [InlineData("MyNs.DerivedFromContained", "MyNs.Container`1+Inner", true)]
     [InlineData("MyNs.DerivedFromContained", "MyNs.Container`2+Inner", false)]
     [InlineData("MyNs.DerivedFromContained", "MyNs.Container+Inner", false)]
@@ -1148,6 +1216,14 @@ public sealed class SymbolExtensionsTests
     public void InheritsFromMetadataName(string metadataName, string name, bool expected)
     {
         Assert.Equal(expected, TestCompilation.Create(NameSource).GetTypeByMetadataName(metadataName)!.InheritsFrom(name));
+    }
+
+    [Fact]
+    public void InheritsFromFileLocalTypeByName()
+    {
+        var compilation = TestCompilation.Create("namespace MyNs { file class Local { } } file class Derived : MyNs.Local { }");
+
+        Assert.True(compilation.Assembly.GlobalNamespace.GetTypeMembers("Derived").Single().InheritsFrom("MyNs.Local"));
     }
 
     [Fact]
@@ -1169,6 +1245,10 @@ public sealed class SymbolExtensionsTests
         Assert.True(item.IsImplementsInterfaceByName("System.IComparable<T>"));
         Assert.True(item.IsImplementsInterfaceByName("IComparable`1"));
         Assert.False(item.IsImplementsInterfaceByName("System.Collections.IComparable`1"));
+        Assert.False(item.IsImplementsInterfaceByName("System.IComparable`2"));
+        Assert.False(item.IsImplementsInterfaceByName("XIComparable`1"));
+        Assert.False(item.IsImplementsInterfaceByName("IComparable`2"));
+        Assert.False(item.IsImplementsInterfaceByName("IComparable"));
     }
 
     [Theory]
@@ -1199,11 +1279,16 @@ public sealed class SymbolExtensionsTests
 
         public partial class Outer<T>
         {
-            private class Hidden { public class Inner { } }
+            private class Hidden { public class Inner { } internal class Closed { protected internal class Deep { } } }
             protected class Inherited { }
             internal class Shared { }
+            protected internal class Guarded { }
+            private protected class Restricted { }
 
             private Shared FieldOfInternal;
+            private Guarded FieldOfProtectedInternal;
+            private Restricted FieldOfPrivateProtected;
+            private Hidden.Closed.Deep FieldOfPrivateChain;
             private Hidden FieldOfPrivate;
             private Hidden.Inner FieldOfPrivateInner;
             private Inherited FieldOfProtected;
@@ -1231,6 +1316,9 @@ public sealed class SymbolExtensionsTests
     [InlineData("FieldOfInternal", true, true)]
     [InlineData("FieldOfPrivate", false, true)]
     [InlineData("FieldOfPrivateInner", false, true)]
+    [InlineData("FieldOfPrivateChain", false, true)]
+    [InlineData("FieldOfProtectedInternal", true, true)]
+    [InlineData("FieldOfPrivateProtected", false, true)]
     [InlineData("FieldOfProtected", false, true)]
     [InlineData("FieldOfPrivateArgument", false, true)]
     [InlineData("FieldOfPrivateDeepArgument", false, true)]
@@ -1268,14 +1356,14 @@ public sealed class SymbolExtensionsTests
     [InlineData("Shown", true, true)]
     [InlineData("Shared", true, true)]
     [InlineData("Local", true, false)]
+    [InlineData("Guarded", false, false)]
+    [InlineData("Guarded", true, true)]
     public void CanBeNamedWithinTellsTypeOfReferencedAssembly(string name, bool visible, bool expected)
     {
-        var library = TestCompilation.Create(
+        var reference = CreateReference(
+            "Library",
             (visible ? "[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"TestAssembly\")]\n" : string.Empty) +
-            "public class Shown { } internal class Shared { } file class Local { }");
-        using var stream = new MemoryStream();
-        Assert.True(library.WithAssemblyName("Library").Emit(stream, cancellationToken: TestContext.Current.CancellationToken).Success);
-        var reference = MetadataReference.CreateFromImage(stream.ToArray());
+            "public class Shown { protected internal class Guarded { } } internal class Shared { } file class Local { }");
         var compilation = TestCompilation.Create("class Own { }").AddReferences(reference);
         var type = ((IAssemblySymbol)compilation.GetAssemblyOrModuleSymbol(reference)!).GlobalNamespace
             .GetTypeMembersRecursive(x => x.MetadataName.EndsWith(name, StringComparison.Ordinal))
@@ -1293,15 +1381,189 @@ public sealed class SymbolExtensionsTests
         ITypeSymbol[] types =
         [
             compilation.CreateAnonymousTypeSymbol([intType], ["Value"]),
-            compilation.CreateErrorTypeSymbol(null, "Missing", 0),
+            compilation.CreateErrorTypeSymbol(null, string.Empty, 0),
             compilation.CreatePointerTypeSymbol(intType),
             compilation.CreateFunctionPointerTypeSymbol(intType, RefKind.None, [], []),
-            list.Construct(compilation.CreateErrorTypeSymbol(null, "Missing", 0)),
+            list.Construct(compilation.CreateErrorTypeSymbol(null, string.Empty, 0)),
             compilation.CreateArrayTypeSymbol(compilation.CreateAnonymousTypeSymbol([intType], ["Value"]))
         ];
 
         Assert.DoesNotContain(types, x => x.CanBeNamedWithin(compilation.Assembly, compilation));
         Assert.True(list.ConstructUnboundGenericType().CanBeNamedWithin(compilation.Assembly, compilation));
+    }
+
+    [Theory]
+    [InlineData("Missing", true)]
+    [InlineData("Missing.Inner", true)]
+    [InlineData("Missing[]", true)]
+    [InlineData("Missing?", true)]
+    [InlineData("Missing<Shown>", true)]
+    [InlineData("Missing<T>", true)]
+    [InlineData("(int, Missing)", true)]
+    [InlineData("Dictionary<int, List<Missing>>", true)]
+    [InlineData("Shown.Added", true)]
+    [InlineData("System.Text.Added.Missing", true)]
+    [InlineData("Library.Missing", true)]
+    [InlineData("Library.Added.Missing", true)]
+    [InlineData("List<Library.Missing[]>", true)]
+    [InlineData("Library.Missing<Shown>", true)]
+    [InlineData("Dictionary<Missing, Hidden>", false)]
+    [InlineData("Missing<Hidden>", false)]
+    [InlineData("Missing<List<Hidden[]>>", false)]
+    [InlineData("Missing<Hidden>.Inner", false)]
+    [InlineData("Hidden.Added", false)]
+    [InlineData("Missing<Hidden.Added>", false)]
+    [InlineData("Library.Missing<Hidden>", false)]
+    public void CanBeNamedWithinMatchesCompilerForTypeOfOtherGenerator(string name, bool expected)
+    {
+        var compilation = TestCompilation.Create(
+            $$"""
+            using System.Collections.Generic;
+
+            public partial class Shown { }
+
+            public partial class Outer<T>
+            {
+                private partial class Hidden { }
+
+                private {{name}} Field;
+            }
+            """).AddReferences(CreateReference("Library", "namespace Library { public class Other { } }"));
+        var type = compilation.GetSymbolsWithName("Field", SymbolFilter.Member, TestContext.Current.CancellationToken).OfType<IFieldSymbol>().Single().Type;
+        var added = TestCompilation.AddSource(
+            compilation,
+            """
+            public class Missing { public class Inner { } }
+
+            public class Missing<T> { public class Inner { } }
+
+            public partial class Shown { public class Added { } }
+
+            public partial class Outer<T> { private partial class Hidden { public class Added { } } }
+
+            namespace System.Text.Added { public class Missing { } }
+
+            namespace Library { public class Missing { } public class Missing<T> { } }
+
+            namespace Library.Added { public class Missing { } }
+            """,
+            "Added.cs");
+
+        Assert.Equal(expected, type.CanBeNamedWithin(compilation.Assembly, compilation));
+        Assert.Equal(expected, CanBeCompiled(added, type, "class Generated<T>"));
+        Assert.True(type.CanBeNamedWithin(compilation.GetTypeByMetadataName("Outer`1")!, compilation));
+        Assert.True(CanBeCompiled(added, type, "partial class Outer<T>"));
+    }
+
+    [Theory]
+    [InlineData("Missing<>", true)]
+    [InlineData("Missing<,>", true)]
+    [InlineData("Missing<>.Inner", true)]
+    [InlineData("Missing<int>", true)]
+    [InlineData("Shown<>", true)]
+    [InlineData("Shown<>.Added<>", true)]
+    [InlineData("Hidden<>", false)]
+    [InlineData("Hidden<>.Added<>", false)]
+    [InlineData("Missing<Hidden<int>>", false)]
+    public void CanBeNamedWithinMatchesCompilerForOpenTypeOfOtherGenerator(string name, bool expected)
+    {
+        var compilation = TestCompilation.Create(
+            $$"""
+            public class MarkAttribute(System.Type type) : System.Attribute { public System.Type Type => type; }
+
+            public partial class Shown<T> { }
+
+            public partial class Outer
+            {
+                private partial class Hidden<T> { }
+
+                [Mark(typeof({{name}}))]
+                private int Field;
+            }
+            """);
+        var field = compilation.GetTypeByMetadataName("Outer")!.GetMembers("Field").Single();
+        var type = (ITypeSymbol)field.GetAttributes()[0].ConstructorArguments[0].Value!;
+
+        Assert.Equal(expected, type.CanBeNamedWithin(compilation.Assembly, compilation));
+        Assert.Equal(expected, !TestCompilation.GetProblems(TestCompilation.AddSource(
+            compilation,
+            $$"""
+            public class Missing<T> { public class Inner { } }
+
+            public class Missing<T1, T2> { }
+
+            public partial class Shown<T> { public class Added<TOther> { } }
+
+            public partial class Outer { private partial class Hidden<T> { public class Added<TOther> { } } }
+
+            public static class Generated { public static System.Type Type => {{type.ToTypeOfExpression()}}; }
+            """)).Any(static x => x.Severity == DiagnosticSeverity.Error));
+    }
+
+    [Theory]
+    [InlineData("Direct", false)]
+    [InlineData("Element", false)]
+    [InlineData("Argument", false)]
+    [InlineData("Nested", false)]
+    [InlineData("Shown", true)]
+    public void CanBeNamedWithinIsFalseForTypeOfAssemblyNotReferenced(string name, bool expected)
+    {
+        var library = CreateReference("Library", "public class Lost { public class Inner { } }");
+        var holder = CreateReference(
+            "Holder",
+            "public class Holder { public Lost Direct; public Lost[] Element; public System.Collections.Generic.List<Lost> Argument; public Lost.Inner Nested; public Holder Shown; }",
+            library);
+        var compilation = TestCompilation.Create("class Own { }").AddReferences(holder);
+        var type = compilation.GetTypeByMetadataName("Holder")!.GetMembers(name).OfType<IFieldSymbol>().Single().Type;
+
+        Assert.Equal(expected, type.CanBeNamedWithin(compilation.Assembly, compilation));
+        Assert.Equal(expected, CanBeCompiled(compilation, type, "class Generated<T>"));
+    }
+
+    [Theory]
+    [InlineData("Shown1", true)]
+    [InlineData("_Shown", true)]
+    [InlineData("Größe", true)]
+    [InlineData("Shown-1", false)]
+    [InlineData("1Shown", false)]
+    public void CanBeNamedWithinTellsNameThatCSharpCanWrite(string name, bool expected)
+    {
+        var compilation = TestCompilation.Create("class Own { }").AddReferences(CreateReferenceOfType(name));
+        var type = compilation.GetTypeByMetadataName(name)!;
+
+        Assert.Equal(expected, type.CanBeNamedWithin(compilation.Assembly, compilation));
+        Assert.Equal(expected, CanBeCompiled(compilation, type, "class Generated<T>"));
+    }
+
+    [Fact]
+    public void CanBeNamedWithinDoesNotAskNameOfUnboundArgument()
+    {
+        var compilation = TestCompilation.Create("class Own { }").AddReferences(CreateReferenceOfType("Shown", "T-1"));
+        var type = compilation.GetTypeByMetadataName("Shown")!;
+
+        Assert.True(type.ConstructUnboundGenericType().CanBeNamedWithin(compilation.Assembly, compilation));
+    }
+
+    private static PortableExecutableReference CreateReferenceOfType(string name, params string[] typeParameters)
+    {
+        using var stream = new MemoryStream();
+        var library = new PersistedAssemblyBuilder(new AssemblyName("Library"), typeof(object).Assembly);
+        var type = library.DefineDynamicModule("Library").DefineType(name, TypeAttributes.Public);
+        if (typeParameters.Length > 0)
+        {
+            type.DefineGenericParameters(typeParameters);
+        }
+
+        type.CreateType();
+        library.Save(stream);
+        return MetadataReference.CreateFromImage(stream.ToArray());
+    }
+
+    private static PortableExecutableReference CreateReference(string name, string source, params MetadataReference[] references)
+    {
+        using var stream = new MemoryStream();
+        Assert.True(TestCompilation.Create(source).AddReferences(references).WithAssemblyName(name).Emit(stream, cancellationToken: TestContext.Current.CancellationToken).Success);
+        return MetadataReference.CreateFromImage(stream.ToArray());
     }
 
     // ------------------------------------------------------------------
@@ -1370,6 +1632,270 @@ public sealed class SymbolExtensionsTests
     }
 
     // ------------------------------------------------------------------
+    // ToTypeOfExpression
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void ToTypeOfExpressionOfKnownTypeIsPlain()
+    {
+        var compilation = TestCompilation.Create("public static class Holder { }");
+        var nullable = compilation.GetSpecialType(SpecialType.System_Nullable_T);
+
+        Assert.Equal("typeof(string)", compilation.GetSpecialType(SpecialType.System_String).WithNullableAnnotation(NullableAnnotation.Annotated).ToTypeOfExpression());
+        Assert.Equal("typeof(int?)", nullable.Construct(compilation.GetSpecialType(SpecialType.System_Int32)).ToTypeOfExpression());
+        Assert.Equal("typeof(global::System.Nullable<>)", nullable.ConstructUnboundGenericType().ToTypeOfExpression());
+        Assert.Equal("typeof(T?)", nullable.Construct(nullable.TypeParameters[0]).ToTypeOfExpression());
+        Assert.Equal("typeof()", compilation.CreateErrorTypeSymbol(null, string.Empty, 0).ToTypeOfExpression());
+    }
+
+    [Theory]
+    [InlineData("Made", "typeof(Made)")]
+    [InlineData("Made[]", "typeof(Made[])")]
+    [InlineData("Made?", "typeof(Made?[]).GetElementType()!")]
+    [InlineData("Made?[]", "typeof(Made?[])")]
+    [InlineData("System.Collections.Generic.List<Made?>", "typeof(global::System.Collections.Generic.List<Made?>)")]
+    [InlineData("System.Collections.Generic.List<Made>?", "typeof(global::System.Collections.Generic.List<Made>)")]
+    [InlineData("Made<int>?", "typeof(Made<int>?[]).GetElementType()!")]
+    public void ToTypeOfExpressionCompilesForTypeOfOtherGenerator(string type, string expected)
+    {
+        var before = TestCompilation.Create($"public class Holder {{ public {type} Value; }}");
+        var expression = before.GetTypeByMetadataName("Holder")!.GetMembers("Value").OfType<IFieldSymbol>().Single().Type.ToTypeOfExpression();
+        Assert.Equal(expected, expression);
+
+        foreach (var made in (string[])["public class Made { } public class Made<T> { }", "public struct Made { } public struct Made<T> { }"])
+        {
+            var after = TestCompilation.Create($"public class Holder {{ public {type} Value; public static System.Type Get() => {expression}; }} {made}");
+            var holder = TestCompilation.Load(after).GetType("Holder")!;
+            Assert.Equal(holder.GetField("Value")!.FieldType, holder.GetMethod("Get")!.Invoke(null, null));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ContainsType
+    // ------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("Found")]
+    [InlineData("Found[]")]
+    [InlineData("Found[,][]")]
+    [InlineData("Found*")]
+    [InlineData("Found*[]")]
+    [InlineData("Found**")]
+    [InlineData("Found?")]
+    [InlineData("List<Found>")]
+    [InlineData("List<List<Found[]>>")]
+    [InlineData("(int, Found)")]
+    [InlineData("Outer<Found>.Inner")]
+    [InlineData("Outer<Found>.Inner[]")]
+    [InlineData("Outer<Found[]>.Inner")]
+    [InlineData("delegate*<Found, void>")]
+    [InlineData("delegate*<int, Found, void>")]
+    [InlineData("delegate*<Found[], void>")]
+    [InlineData("delegate*<int, Found>")]
+    [InlineData("delegate*<Found[]>")]
+    [InlineData("Found.Nested")]
+    public void ContainsTypeFindsPart(string type)
+    {
+        Assert.True(GetFieldType(type).ContainsType(static x => x.Name == "Found"));
+        Assert.False(GetFieldType(type).ContainsType(static x => x.Name == "Other"));
+    }
+
+    [Theory]
+    [InlineData("int")]
+    [InlineData("List<int[]>")]
+    [InlineData("Outer<int>.Inner")]
+    [InlineData("int*")]
+    [InlineData("delegate*<int, void>")]
+    [InlineData("dynamic")]
+    public void ContainsTypeDoesNotFindOther(string type)
+    {
+        Assert.False(GetFieldType(type).ContainsType(static x => x.Name == "Found"));
+    }
+
+    [Theory]
+    [InlineData("List<>", false)]
+    [InlineData("Dictionary<,>.Enumerator", false)]
+    [InlineData("List<int>", false)]
+    [InlineData("List<Missing>", true)]
+    [InlineData("Missing<>", true)]
+    public void ContainsTypeDoesNotLookInOpenArguments(string type, bool expected)
+    {
+        var holder = TestCompilation.Create($"using System.Collections.Generic; public class MarkAttribute(System.Type type) : System.Attribute; [Mark(typeof({type}))] public class Holder;").GetTypeByMetadataName("Holder")!;
+        var argument = (ITypeSymbol)holder.GetAttributes()[0].ConstructorArguments[0].Value!;
+
+        Assert.Equal(expected, argument.ContainsType(static x => x.TypeKind == TypeKind.Error));
+    }
+
+    [Fact]
+    public void ContainsTypeDoesNotLookInConstraints()
+    {
+        var type = TestCompilation.Create("public class Found { } public class Holder<T> where T : Found { public T Value; }").GetTypeByMetadataName("Holder`1")!;
+
+        Assert.False(type.GetMembers("Value").OfType<IFieldSymbol>().Single().Type.ContainsType(static x => x.Name == "Found"));
+    }
+
+    private static ITypeSymbol GetFieldType(string type) =>
+        TestCompilation.Create($$"""
+            using System.Collections.Generic;
+            public struct Found { public struct Nested { } }
+            public class Outer<T> { public struct Inner { } }
+            public unsafe struct Holder { public {{type}} Value; }
+            """).GetTypeByMetadataName("Holder")!.GetMembers("Value").OfType<IFieldSymbol>().Single().Type;
+
+    // ------------------------------------------------------------------
+    // GetInstanceProperties / HasRequiredMembers
+    // ------------------------------------------------------------------
+
+    private const string InstancePropertySource =
+        """
+        public class Root
+        {
+            public int A { get; set; }
+            public int Hidden { get; set; }
+            public virtual int Virtual { get; set; }
+            public int Field { get; set; }
+            public int Method { get; set; }
+            public int ByPrivate { get; set; }
+            public int ByInternal { get; set; }
+            public int ByProtectedInternal { get; set; }
+            public int ByProtected { get; set; }
+            public int ByPrivateProtected { get; set; }
+            private int Private { get; set; }
+            protected int Protected { get; set; }
+            public static int Static { get; set; }
+            public int this[int index] => index;
+        }
+
+        public class Middle : Root
+        {
+            public int B { get; set; }
+            public new string Hidden { get; set; } = "";
+            public override int Virtual { get; set; }
+            public new int Field;
+            public new void Method() { }
+            private new int ByPrivate { get; set; }
+            internal new int ByInternal { get; set; }
+            protected internal new int ByProtectedInternal { get; set; }
+            protected new int ByProtected { get; set; }
+            private protected new int ByPrivateProtected { get; set; }
+        }
+
+        public class Leaf : Middle
+        {
+            public int C { get; set; }
+            public new int B { get; set; }
+            public new static int A { get; set; }
+        }
+
+        public struct Value { public int X { get; set; } public int Y { get; } }
+
+        public class Explicit : IBase, ISide { int IBase.P => 1; int ISide.S => 2; public int S { get; set; } public int @class { get; set; } }
+
+        public interface IExplicit : IBase { int IBase.P => 1; int E { get; } }
+
+        public interface IBase { int P { get; } }
+
+        public interface IDerived : IBase { int Q { get; } }
+
+        public interface ISide : IBase { int S { get; } }
+
+        public interface IDiamond : IDerived, ISide { }
+
+        public interface INew : IBase { new int P { get; } }
+
+        public interface INewInOnePath : ISide, INew { }
+
+        public interface IOther { int P { get; } int O { get; } }
+
+        public interface IAmbiguous : IDerived, IOther { }
+
+        public interface IAmbiguousInBase : IAmbiguous { int A { get; } }
+
+        public interface IResolved : IDerived, IOther { new int P { get; } }
+
+        public interface IMethod { int P(); int M { get; } }
+
+        public interface IAmbiguousWithMethod : IBase, IMethod { }
+
+        public interface IPrivate { private int P => 1; int V { get; } }
+
+        public interface INotAmbiguousWithPrivate : IBase, IPrivate { }
+
+        public interface IGeneric<T> { T G { get; } }
+
+        public interface IAmbiguousInGeneric : IGeneric<int>, IGeneric<string> { int A { get; } }
+
+        public interface IPair : ISide, IGeneric<int> { int R { get; } }
+
+        public interface IMany : IDerived, IPair, IBase { int T { get; } }
+
+        public interface ICycle : ICycleOther { int X { get; } }
+
+        public interface ICycleOther : ICycle { int Y { get; } }
+
+        public interface ICycleOfGeneric<T> : ICycleOfGeneric<ICycleOfGeneric<T>> { int Z { get; } }
+        """;
+
+    [Theory]
+    [InlineData("Root", "A Hidden Virtual Field Method ByPrivate ByInternal ByProtectedInternal ByProtected ByPrivateProtected Private Protected")]
+    [InlineData("Middle", "Root.A Root.ByPrivate Root.ByProtected Root.ByPrivateProtected Root.Private Root.Protected B Hidden Virtual ByPrivate ByInternal ByProtectedInternal ByProtected ByPrivateProtected")]
+    [InlineData("Leaf", "Root.ByPrivate Root.ByProtected Root.ByPrivateProtected Root.Private Root.Protected Middle.Hidden Middle.Virtual Middle.ByPrivate Middle.ByInternal Middle.ByProtectedInternal Middle.ByProtected Middle.ByPrivateProtected C B")]
+    [InlineData("Value", "X Y")]
+    [InlineData("Explicit", "S class")]
+    [InlineData("IExplicit", "IBase.P E")]
+    [InlineData("IBase", "P")]
+    [InlineData("IDerived", "IBase.P Q")]
+    [InlineData("IDiamond", "IBase.P IDerived.Q ISide.S")]
+    [InlineData("INewInOnePath", "ISide.S INew.P")]
+    [InlineData("IAmbiguous", "IDerived.Q IOther.O")]
+    [InlineData("IAmbiguousInBase", "IDerived.Q IOther.O A")]
+    [InlineData("IResolved", "IDerived.Q IOther.O P")]
+    [InlineData("IAmbiguousWithMethod", "IMethod.M")]
+    [InlineData("INotAmbiguousWithPrivate", "IBase.P IPrivate.V")]
+    [InlineData("IAmbiguousInGeneric", "A")]
+    [InlineData("IPair", "IBase.P ISide.S IGeneric.G R")]
+    [InlineData("IMany", "IBase.P IDerived.Q ISide.S IGeneric.G IPair.R T")]
+    [InlineData("ICycle", "X")]
+    [InlineData("ICycleOfGeneric`1", "Z")]
+    public void InstancePropertiesOfBaseComeFirst(string typeName, string expected)
+    {
+        var type = TestCompilation.Create(InstancePropertySource).GetTypeByMetadataName(typeName)!;
+
+        Assert.Equal(expected, GetNames(type, type.GetInstanceProperties()));
+    }
+
+    private static string GetNames(INamedTypeSymbol type, IEnumerable<IPropertySymbol> properties) =>
+        String.Join(" ", properties.Select(x => (x.ContainingType.Name == type.Name ? string.Empty : x.ContainingType.Name + ".") + x.Name));
+
+    [Theory]
+    [InlineData("Root", "Static")]
+    [InlineData("Middle", "Root.Static")]
+    [InlineData("Leaf", "Root.Static A")]
+    [InlineData("Value", "")]
+    public void StaticPropertiesCanBeIncluded(string typeName, string expected)
+    {
+        var type = TestCompilation.Create(InstancePropertySource).GetTypeByMetadataName(typeName)!;
+
+        var properties = type.GetInstanceProperties(includeStatic: true);
+
+        Assert.Equal(expected, GetNames(type, properties.Where(static x => x.IsStatic)));
+        Assert.Equal(type.GetInstanceProperties(), properties.Where(static x => !x.IsStatic), SymbolEqualityComparer.Default);
+    }
+
+    [Theory]
+    [InlineData("public class Target { public int A { get; set; } public int B; }", false)]
+    [InlineData("public class Target { public required int A { get; set; } }", true)]
+    [InlineData("public class Target { public required int B; }", true)]
+    [InlineData("public struct Target { public required int B; }", true)]
+    [InlineData("public class Base { public required int A { get; set; } } public class Target : Base { }", true)]
+    [InlineData("public class Base { public required int A { get; set; } } public class Middle : Base { } public class Target : Middle { public int B { get; set; } }", true)]
+    [InlineData("public class Nested { public required int A { get; set; } } public class Target { public Nested N; }", false)]
+    public void HasRequiredMembersLooksInBases(string source, bool expected)
+    {
+        Assert.Equal(expected, TestCompilation.Create(source).GetTypeByMetadataName("Target")!.HasRequiredMembers());
+    }
+
+    // ------------------------------------------------------------------
     // Attribute / Obsolete
     // ------------------------------------------------------------------
 
@@ -1401,6 +1927,98 @@ public sealed class SymbolExtensionsTests
         Assert.False(GetMarked("Plain").IsObsolete());
     }
 
+    [Theory]
+    [InlineData("[E] public virtual int A { get; set; }", "public override int A { get; set; }", "_ = x.A", "CS0619")]
+    [InlineData("[E] public virtual int A { get; set; }", "public override int A { get; set; }", "x.A = 1", "CS0619")]
+    [InlineData("[E] public virtual int A { get; set; }", "public override int A { get => 1; }", "_ = x.A", "CS0619")]
+    [InlineData("[E] public virtual int A { get; set; }", "public override int A { get => 1; }", "x.A = 1", "CS0619")]
+    [InlineData("[E] public virtual int A { get; set; }", "[W] public override int A { get; set; }", "_ = x.A", "CS0619")]
+    [InlineData("[W] public virtual int A { get; set; }", "public override int A { get; set; }", "_ = x.A", "CS0618")]
+    [InlineData("[E] public int A { get; set; }", "public new int A { get; set; }", "_ = x.A", null)]
+    [InlineData("public virtual int A { [E] get; set; }", "public override int A { get; set; }", "_ = x.A", "CS0619")]
+    [InlineData("public virtual int A { [E] get; set; }", "public override int A { get; set; }", "x.A = 1", null)]
+    [InlineData("public virtual int A { get; [E] set; }", "public override int A { get => 1; }", "x.A = 1", "CS0619")]
+    [InlineData("", "public int A { [E] get; set; }", "_ = x.A", "CS0619")]
+    [InlineData("", "public int A { [E] get; set; }", "x.A = 1", null)]
+    [InlineData("", "[E] public int A { get; set; }", "_ = x.A", "CS0619")]
+    [InlineData("", "[E] public int A { [W] get; set; }", "_ = x.A", "CS0619")]
+    [InlineData("", "[W] public int A { [E] get; set; }", "_ = x.A", "CS0619")]
+    [InlineData("", "[W] public int A { get; set; }", "_ = x.A", "CS0618")]
+    [InlineData("", "public int A { [W] get; set; }", "_ = x.A", "CS0618")]
+    [InlineData("[E] public virtual void A() { }", "public override void A() { }", "x.A()", "CS0619")]
+    [InlineData("[E] public virtual void A<T>() { }", "public override void A<T>() { }", "x.A<int>()", "CS0619")]
+    [InlineData("[E] public virtual event System.Action A { add { } remove { } }", "public override event System.Action A { add { } remove { } }", "x.A += null", "CS0619")]
+    [InlineData("", "[E] public int A;", "_ = x.A", "CS0619")]
+    [InlineData("", "public int A;", "_ = x.A", null)]
+    [InlineData("", "[E] public class A { }", "_ = typeof(Derived.A)", "CS0619")]
+    [InlineData("", "public class A { }", "_ = typeof(Derived.A)", null)]
+    public void IsObsoleteMatchesCompiler(string member, string overriding, string use, string? expected)
+    {
+        var compilation = CreateObsolete(member, string.Empty, overriding);
+
+        var obsolete = GetUsed(compilation, use).IsObsolete(out var isError);
+
+        var used = TestCompilation.AddSource(compilation, $"#nullable disable\npublic static class User {{ public static void Use(Derived x) {{ {use}; }} }}", "User.cs");
+        var reported = used.GetDiagnostics(TestContext.Current.CancellationToken).Where(static x => x.Location.SourceTree?.FilePath == "User.cs").Select(static x => x.Id).ToList();
+        Assert.Equal(expected is not null, obsolete);
+        Assert.Equal(expected == "CS0619", isError);
+        Assert.Equal(obsolete, reported.Count > 0);
+        Assert.Equal(isError, reported.Contains("CS0619"));
+    }
+
+    [Theory]
+    [InlineData("public virtual int A { get; set; }", "[E] public override int A { get; set; }", "_ = x.A", true)]
+    [InlineData("public virtual int A { get; set; }", "[W] public override int A { get; set; }", "_ = x.A", false)]
+    [InlineData("[W] public virtual int A { get; set; }", "[E] public override int A { get; set; }", "_ = x.A", true)]
+    [InlineData("public virtual int A { get; set; }", "public override int A { [E] get; set; }", "_ = x.A", true)]
+    [InlineData("public virtual void A() { }", "[E] public override void A() { }", "x.A()", true)]
+    [InlineData("public virtual event System.Action A { add { } remove { } }", "[E] public override event System.Action A { add { } remove { } }", "x.A += null", true)]
+    public void IsObsoleteTakesOwnAttributeOfOverridingMember(string member, string overriding, string use, bool expectedError)
+    {
+        Assert.True(GetUsed(CreateObsolete(member, string.Empty, overriding), use).IsObsolete(out var isError));
+        Assert.Equal(expectedError, isError);
+    }
+
+    [Fact]
+    public void IsObsoleteDoesNotTakeAttributeBetweenOwnAndFirstDeclaration()
+    {
+        var compilation = CreateObsolete("public virtual int A { get; set; }", "[E] public override int A { get; set; }", "public override int A { get; set; }");
+
+        Assert.False(GetUsed(compilation, "_ = x.A").IsObsolete());
+    }
+
+    [Theory]
+    [InlineData("[System.Obsolete(\"x\", true)] public class Outer { public class Middle { public class A { } } }", true)]
+    [InlineData("public class Outer { [System.Obsolete(\"x\", true)] public class Middle { public class A { } } }", true)]
+    [InlineData("public class Outer { public class Middle { public class A { } } }", false)]
+    public void IsObsoleteTakesContainingTypeOfNestedType(string source, bool expected)
+    {
+        var compilation = TestCompilation.Create(source);
+
+        var obsolete = compilation.GetTypeByMetadataName("Outer+Middle+A")!.IsObsolete(out var isError);
+
+        var used = TestCompilation.AddSource(compilation, "public static class User { public static object Use() => new global::Outer.Middle.A(); }", "User.cs");
+        Assert.Equal(expected, obsolete);
+        Assert.Equal(expected, isError);
+        Assert.Equal(expected, used.GetDiagnostics(TestContext.Current.CancellationToken).Any(static x => x.Id == "CS0619"));
+    }
+
+    private static CSharpCompilation CreateObsolete(string member, string between, string overriding) =>
+        TestCompilation.Create($"public class Base {{ {member} }} public class Middle : Base {{ {between} }} public class Derived : Middle {{ {overriding} }}"
+            .Replace("[E]", "[System.Obsolete(\"x\", true)]", StringComparison.Ordinal)
+            .Replace("[W]", "[System.Obsolete(\"x\")]", StringComparison.Ordinal));
+
+    private static ISymbol GetUsed(Compilation compilation, string use)
+    {
+        var symbol = compilation.GetTypeByMetadataName("Derived")!.GetMembers("A").Single();
+        if (symbol is IPropertySymbol property)
+        {
+            return (use.EndsWith("= 1", StringComparison.Ordinal) ? property.GetOwnOrInheritedSetMethod() : property.GetOwnOrInheritedGetMethod())!;
+        }
+
+        return symbol;
+    }
+
     [Fact]
     public void FindAttributeByMetadataName()
     {
@@ -1409,6 +2027,127 @@ public sealed class SymbolExtensionsTests
         Assert.False(GetMarked("Plain").HasAttribute("System.ObsoleteAttribute"));
         Assert.Null(GetMarked("Plain").FindAttribute("Other.CLSCompliantAttribute"));
     }
+
+    private const string InheritedAttributeSource =
+        """
+        using System;
+
+        [AttributeUsage(AttributeTargets.All, AllowMultiple = false, Inherited = true)] public class OneAttribute(string name) : Attribute { public string Name => name; }
+        [AttributeUsage(AttributeTargets.All, AllowMultiple = true)] public class ManyAttribute(string name) : Attribute { public string Name => name; }
+        [AttributeUsage(AttributeTargets.All, Inherited = false)] public class OwnAttribute(string name) : Attribute { public string Name => name; }
+        public class NoUsageAttribute(string name) : Attribute { public string Name => name; }
+        public class DerivedManyAttribute(string name) : ManyAttribute(name);
+        public class DerivedOwnAttribute(string name) : OwnAttribute(name);
+        public class OptionAttribute<T>(string name) : Attribute { public string Name => name; }
+
+        public interface IContract { [One("interface")] int FromInterface { get; set; } }
+
+        [One("root")] [Many("root")] [Own("root")]
+        public abstract class Root : IContract
+        {
+            [One("root")] [Many("root")] [Own("root")] [NoUsage("root")] public abstract int Abstract { get; set; }
+            [One("root")] [Many("root")] [Own("root")] [NoUsage("root")] public virtual int Virtual { get; set; }
+            [One("root")] [Many("root")] [NoUsage("root")] public virtual int Middle { get; set; }
+            [DerivedMany("root")] [DerivedOwn("root")] public virtual int Usage { get; set; }
+            [Option<int>("root")] public virtual int Generic { get; set; }
+            [One("root")] public int Hidden { get; set; }
+            [One("root")] public virtual int GetOnly { get; set; }
+            [One("root")] [Many("root")] public virtual int Apart { get; set; }
+            [One("root")] public virtual object Narrowed => "";
+            [One("root")] [Many("root")] public virtual void Method([One("root")] [Many("root")] int first, [Own("root")] int second) { }
+            [One("root")] [Many("root")] public virtual event EventHandler Event { add { } remove { } }
+            [One("root")] public virtual int this[[One("root")] int index] => index;
+            public abstract int FromInterface { get; set; }
+            [One("root")] public int Field;
+        }
+
+        [Many("base")]
+        public abstract class Base : Root
+        {
+            [One("base")] [Many("base")] public override int Middle { get; set; }
+            [Option<string>("base")] public override int Generic { get; set; }
+            [Many("base")] public override int Apart { get => 1; }
+        }
+
+        [Many("derived")]
+        public class Derived : Base
+        {
+            public override int Abstract { get; set; }
+            [One("derived")] [Many("derived")] [Own("derived")] [NoUsage("derived")] public override int Virtual { get; set; }
+            public override int Middle { get; set; }
+            [DerivedMany("derived")] public override int Usage { get; set; }
+            [Option<int>("derived")] public override int Generic { get; set; }
+            public new int Hidden { get; set; }
+            public override int GetOnly { get => 1; }
+            public override int Apart { set { } }
+            public override string Narrowed => "";
+            [Many("derived")] public override void Method(int first, int second) { }
+            public override event EventHandler Event { add { } remove { } }
+            public override int this[int index] => index;
+            public override int FromInterface { get; set; }
+            public new int Field;
+        }
+        """;
+
+    [Theory]
+    [InlineData("Abstract", "One:root,Many:root,NoUsage:root")]
+    [InlineData("Virtual", "One:derived,Many:derived,Own:derived,NoUsage:derived,Many:root")]
+    [InlineData("Middle", "One:base,Many:base,Many:root,NoUsage:root")]
+    [InlineData("Usage", "DerivedMany:derived,DerivedOwn:root")]
+    [InlineData("Generic", "Option:derived,Option:base")]
+    [InlineData("Hidden", "")]
+    [InlineData("GetOnly", "One:root")]
+    [InlineData("Apart", "Many:base,One:root,Many:root")]
+    [InlineData("Narrowed", "One:root")]
+    [InlineData("Method", "Many:derived,One:root,Many:root")]
+    [InlineData("Event", "One:root,Many:root")]
+    [InlineData("this[]", "One:root")]
+    [InlineData("FromInterface", "")]
+    [InlineData("Field", "")]
+    public void GetAttributesOfMemberWithInherited(string name, string expected)
+    {
+        var symbol = CreateCompilation(InheritedAttributeSource).GetTypeByMetadataName("Derived")!.GetMembers(name).Single();
+
+        Assert.Equal(expected, GetAttributeNames(symbol.GetAttributes(inherit: true)));
+        Assert.Equal(GetAttributeNames(symbol.GetAttributes()), GetAttributeNames(symbol.GetAttributes(inherit: false)));
+    }
+
+    [Fact]
+    public void GetAttributesOfTypeAndParameterWithInherited()
+    {
+        var type = CreateCompilation(InheritedAttributeSource).GetTypeByMetadataName("Derived")!;
+        var method = type.GetMembers("Method").OfType<IMethodSymbol>().Single();
+        var indexer = type.GetMembers("this[]").OfType<IPropertySymbol>().Single();
+
+        Assert.Equal("Many:derived,Many:base,One:root,Many:root", GetAttributeNames(type.GetAttributes(inherit: true)));
+        Assert.Equal("Many:derived", GetAttributeNames(type.GetAttributes(inherit: false)));
+        Assert.Equal("One:root,Many:root", GetAttributeNames(method.Parameters[0].GetAttributes(inherit: true)));
+        Assert.Empty(method.Parameters[1].GetAttributes(inherit: true));
+        Assert.Empty(indexer.Parameters[0].GetAttributes(inherit: true));
+    }
+
+    [Theory]
+    [InlineData("Virtual", "OneAttribute", "derived", "derived")]
+    [InlineData("Virtual", "OwnAttribute", "derived", "derived")]
+    [InlineData("Abstract", "OwnAttribute", null, null)]
+    [InlineData("Middle", "OneAttribute", null, "base")]
+    [InlineData("Middle", "NoUsageAttribute", null, "root")]
+    [InlineData("GetOnly", "OneAttribute", null, "root")]
+    [InlineData("Hidden", "OneAttribute", null, null)]
+    public void FindAttributeWithInherited(string name, string attributeName, string? own, string? inherited)
+    {
+        var symbol = CreateCompilation(InheritedAttributeSource).GetTypeByMetadataName("Derived")!.GetMembers(name).Single();
+
+        Assert.Equal(own, symbol.FindAttribute(attributeName)?.ConstructorArguments[0].Value);
+        Assert.Equal(own, symbol.FindAttribute(attributeName, inherit: false)?.ConstructorArguments[0].Value);
+        Assert.Equal(inherited, symbol.FindAttribute(attributeName, inherit: true)?.ConstructorArguments[0].Value);
+        Assert.Equal(own is not null, symbol.HasAttribute(attributeName));
+        Assert.Equal(own is not null, symbol.HasAttribute(attributeName, inherit: false));
+        Assert.Equal(inherited is not null, symbol.HasAttribute(attributeName, inherit: true));
+    }
+
+    private static string GetAttributeNames(IEnumerable<AttributeData> attributes) =>
+        String.Join(",", attributes.Select(static x => $"{x.AttributeClass!.Name.Replace("Attribute", string.Empty, StringComparison.Ordinal)}:{x.ConstructorArguments[0].Value}"));
 
     // ------------------------------------------------------------------
     // GetDefaultValueExpression

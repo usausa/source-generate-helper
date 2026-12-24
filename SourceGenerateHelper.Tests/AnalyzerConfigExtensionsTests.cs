@@ -1,5 +1,7 @@
 namespace SourceGenerateHelper.Tests;
 
+using System.Text;
+
 using Microsoft.CodeAnalysis.Diagnostics;
 
 public sealed class AnalyzerConfigExtensionsTests
@@ -246,5 +248,35 @@ public sealed class AnalyzerConfigExtensionsTests
         Assert.Null(invalidValue);
         Assert.False(Options("Key", "abc").TryGetBuildProperty<string>("Other", out _, out var missingInvalidValue));
         Assert.Null(missingInvalidValue);
+    }
+
+    // ------------------------------------------------------------------
+    // GetBase64BuildProperty
+    // ------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("a\r\nb;c,d=e#f")]
+    [InlineData("\u65E5\u672C\u8A9E \uD83D\uDE00")]
+    [InlineData("")]
+    public void GetBase64BuildPropertyReturnsText(string text)
+    {
+        Assert.Equal(text, Options("Key", Convert.ToBase64String(Encoding.UTF8.GetBytes(text))).GetBase64BuildProperty("Key"));
+    }
+
+    [Fact]
+    public void GetBase64BuildPropertyOfMissingKeyIsNull()
+    {
+        Assert.Null(Options("Key", "YQ==").GetBase64BuildProperty("Other"));
+    }
+
+    [Fact]
+    public void GetBase64BuildPropertyOfOtherTextThrows()
+    {
+        var exception = Assert.Throws<InvalidOperationException>(() => Options("Key", "a b?").GetBase64BuildProperty("Key"));
+
+        Assert.Contains("'Key'", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("'a b?'", exception.Message, StringComparison.Ordinal);
+        Assert.IsType<FormatException>(exception.InnerException);
     }
 }

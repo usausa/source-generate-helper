@@ -3,7 +3,10 @@ namespace SourceGenerateHelper.Testing;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
 
 using Microsoft.CodeAnalysis;
 
@@ -75,6 +78,31 @@ public sealed class GeneratorTestResult
         return GeneratorDiagnostics.Where(x => prefixes.Any(prefix => x.Id.StartsWith(prefix, StringComparison.Ordinal))).ToArray();
     }
 
+    public MetadataReference CreateReference()
+    {
+        using var stream = Emit();
+        return MetadataReference.CreateFromStream(stream);
+    }
+
+    public Assembly LoadAssembly(AssemblyLoadContext? context = null)
+    {
+        using var stream = Emit();
+        return (context ?? new AssemblyLoadContext(null, isCollectible: true)).LoadFromStream(stream);
+    }
+
+    private MemoryStream Emit()
+    {
+        if (Problems.Count > 0)
+        {
+            throw new InvalidOperationException($"The compilation has problems:{Environment.NewLine}{String.Join(Environment.NewLine, Problems)}");
+        }
+
+        var stream = new MemoryStream();
+        OutputCompilation.Emit(stream);
+        stream.Position = 0;
+        return stream;
+    }
+
     private static bool HasPlaceholder(string format)
     {
         for (var i = 0; i < format.Length - 1; i++)
@@ -127,7 +155,7 @@ public sealed class GeneratorTestResult
 
         list.AddRange(CompilationErrors);
 
-        var generatedPaths = new HashSet<string>(DriverResult.GeneratedTrees.Select(static x => x.FilePath), StringComparer.Ordinal);
+        var generatedPaths = GeneratorTestRunner.SelectResults(DriverResult).SelectMany(static x => x.GeneratedSources).Select(static x => x.SyntaxTree.FilePath).ToHashSet(StringComparer.Ordinal);
         list.AddRange(OutputCompilation.GetDiagnostics()
             .Where(x => (x.Severity == DiagnosticSeverity.Warning) && (x.Location.SourceTree is { } tree) && generatedPaths.Contains(tree.FilePath)));
 

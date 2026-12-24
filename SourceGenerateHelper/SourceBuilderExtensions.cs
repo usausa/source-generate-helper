@@ -202,6 +202,36 @@ internal static class SourceBuilderExtensions
     public static SourceBuilder Using(this SourceBuilder builder, string ns) =>
         builder.Indent().Append("using ").Append(CSharpIdentifier.EscapeQualifiedName(ns)).Append(';').NewLine();
 
+    public static SourceBuilder Usings(this SourceBuilder builder, EquatableArray<UsingInfo> usings, bool isInNamespace)
+    {
+        UsingInfo[] items = usings;
+        var any = false;
+        for (var i = 0; i < items.Length; i++)
+        {
+            if ((items[i].IsInNamespace == isInNamespace) && !IsWritten(items, i))
+            {
+                builder.AppendLine(items[i].Text);
+                any = true;
+            }
+        }
+
+        return any ? builder.NewLine() : builder;
+    }
+
+    private static bool IsWritten(UsingInfo[] items, int index)
+    {
+        var (text, isInNamespace) = items[index];
+        for (var i = 0; i < index; i++)
+        {
+            if ((items[i].Text == text) && (items[i].IsInNamespace == isInNamespace))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static SourceBuilder Comment(this SourceBuilder builder, string comment) =>
         builder.Indent().Append("// ").Append(comment).NewLine();
 

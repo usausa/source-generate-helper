@@ -1,6 +1,8 @@
 namespace SourceGenerateHelper;
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
@@ -51,6 +53,46 @@ internal static class HintNameBuilder
         buffer.Append(extension);
 
         return buffer.ToString();
+    }
+
+    public static IReadOnlyDictionary<string, (T Item, T Other)> FindCollisions<T>(IEnumerable<T> items, Func<T, string> hintNameSelector)
+    {
+        var firsts = new Dictionary<string, (string HintName, T Item)>((items as ICollection<T>)?.Count ?? 0, StringComparer.OrdinalIgnoreCase);
+        var others = new List<(string HintName, T Item)>();
+        foreach (var item in items)
+        {
+            var entry = (HintName: hintNameSelector(item), Item: item);
+            if (!firsts.TryGetValue(entry.HintName, out var first))
+            {
+                firsts.Add(entry.HintName, entry);
+            }
+            else if (first.HintName != entry.HintName)
+            {
+                if (String.CompareOrdinal(entry.HintName, first.HintName) < 0)
+                {
+                    firsts[entry.HintName] = entry;
+                    entry = first;
+                }
+
+                others.Add(entry);
+            }
+        }
+
+        var collisions = new Dictionary<string, (T Item, T Other)>(StringComparer.Ordinal);
+        if (others.Count == 0)
+        {
+            return collisions;
+        }
+
+        foreach (var (hintName, item) in others.OrderBy(static x => x.HintName, StringComparer.Ordinal))
+        {
+            if (!collisions.ContainsKey(hintName))
+            {
+                collisions.Add(hintName, (item, firsts[hintName].Item));
+            }
+        }
+
+        return collisions;
     }
 
     private static string GetTypePart(INamedTypeSymbol type) =>

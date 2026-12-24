@@ -25,6 +25,8 @@ public sealed class GeneratorTestRunner
 
     private readonly List<Assembly> referenceAssemblies = [];
 
+    private readonly List<MetadataReference> references = [];
+
     private readonly List<string> diagnosticPrefixes = [];
 
     private readonly Dictionary<string, string> globalOptions = [];
@@ -44,6 +46,8 @@ public sealed class GeneratorTestRunner
     private bool verifyCompiles;
 
     private bool trackSteps;
+
+    private IncrementalGeneratorOutputKind disabledOutputs;
 
     public GeneratorTestRunner(params IIncrementalGenerator[] generators)
     {
@@ -68,9 +72,23 @@ public sealed class GeneratorTestRunner
 
     public GeneratorTestRunner WithReference(Assembly assembly)
     {
+        if (String.IsNullOrEmpty(assembly.Location))
+        {
+            throw new ArgumentException($"The assembly has no file. Use {nameof(GeneratorTestResult.CreateReference)}() of the result.", nameof(assembly));
+        }
+
         referenceAssemblies.Add(assembly);
         return this;
     }
+
+    public GeneratorTestRunner WithReference(MetadataReference reference)
+    {
+        references.Add(reference);
+        return this;
+    }
+
+    public GeneratorTestRunner WithGeneratedSource(string source) =>
+        Add(new GeneratedSourceGenerator($"Generated{generators.Count}.g.cs", source));
 
     public GeneratorTestRunner WithDiagnosticPrefix(params string[] prefixes)
     {
@@ -134,6 +152,12 @@ public sealed class GeneratorTestRunner
         return this;
     }
 
+    public GeneratorTestRunner WithDisabledOutputs(IncrementalGeneratorOutputKind outputs)
+    {
+        disabledOutputs = outputs;
+        return this;
+    }
+
     // ------------------------------------------------------------
     // Execution
     // ------------------------------------------------------------
@@ -147,7 +171,7 @@ public sealed class GeneratorTestRunner
 
         var generated = new Dictionary<string, string>(StringComparer.Ordinal);
         var all = new StringBuilder();
-        foreach (var generatedSource in runResult.Results.SelectMany(static x => x.GeneratedSources))
+        foreach (var generatedSource in SelectResults(runResult).SelectMany(static x => x.GeneratedSources))
         {
             var text = generatedSource.SourceText.ToString();
             if (!generated.TryAdd(generatedSource.HintName, text) && (generated[generatedSource.HintName] != text))
@@ -237,7 +261,7 @@ public sealed class GeneratorTestRunner
             additionalTexts: additionalTexts.ToImmutableArray(),
             parseOptions: parseOptions,
             optionsProvider: globalOptions.Count > 0 ? new DictionaryAnalyzerConfigOptionsProvider(globalOptions) : null,
-            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: trackSteps));
+            driverOptions: new GeneratorDriverOptions(disabledOutputs, trackIncrementalGeneratorSteps: trackSteps));
 
         return (driver, compilation);
     }
@@ -276,13 +300,16 @@ public sealed class GeneratorTestRunner
         return result;
     }
 
+    internal static IEnumerable<GeneratorRunResult> SelectResults(GeneratorDriverRunResult result) =>
+        result.Results.Where(static x => x.Generator.GetGeneratorType() != typeof(GeneratedSourceGenerator));
+
     private static List<Diagnostic> CollectErrors(ImmutableArray<Diagnostic> diagnostics) =>
         diagnostics.Where(static x => x.Severity == DiagnosticSeverity.Error).ToList();
 
     private static string CollectGeneratedText(GeneratorDriverRunResult result)
     {
         var builder = new StringBuilder();
-        foreach (var generatedSource in result.Results.SelectMany(static x => x.GeneratedSources))
+        foreach (var generatedSource in SelectResults(result).SelectMany(static x => x.GeneratedSources))
         {
             builder.Append(generatedSource.SourceText).AppendLine();
         }
@@ -291,7 +318,7 @@ public sealed class GeneratorTestRunner
     }
 
     private static List<IncrementalStepRunReason> CollectOutputReasons(GeneratorDriverRunResult result) =>
-        result.Results
+        SelectResults(result)
             .SelectMany(static x => x.TrackedOutputSteps)
             .SelectMany(static x => x.Value)
             .SelectMany(static x => x.Outputs)
@@ -302,9 +329,10 @@ public sealed class GeneratorTestRunner
         var platformReferences = PlatformReferences.Value;
         return platformReferences.Values.Concat(referenceAssemblies
             .Select(static x => x.Location)
-            .Where(x => !String.IsNullOrEmpty(x) && !platformReferences.ContainsKey(x))
+            .Where(x => !platformReferences.ContainsKey(x))
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(static x => MetadataReference.CreateFromFile(x)));
+            .Select(static x => MetadataReference.CreateFromFile(x)))
+            .Concat(references);
     }
 
     private static string BuildCompileFailureMessage(IEnumerable<Diagnostic> errors)
@@ -323,5 +351,11 @@ public sealed class GeneratorTestRunner
         }
 
         return message.ToString();
+    }
+
+    private sealed class GeneratedSourceGenerator(string hintName, string source) : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context) =>
+            context.RegisterSourceOutput(context.CompilationProvider, (output, _) => output.AddSource(hintName, source));
     }
 }

@@ -5,6 +5,8 @@ using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
+[Collection(nameof(SourceBuilderTests))]
+[CollectionDefinition(nameof(SourceBuilderTests), DisableParallelization = true)]
 public sealed class SourceBuilderTests
 {
     [Fact]
@@ -431,6 +433,25 @@ public sealed class SourceBuilderTests
     public void UsingEscapesKeyword(string name, string expected)
     {
         Assert.Equal(expected, Build(x => x.Using(name)));
+    }
+
+    [Theory]
+    [InlineData(false, "using global::A;\r\nusing global::B;\r\n\r\n")]
+    [InlineData(true, "using global::B;\r\nusing global::C;\r\n\r\n")]
+    public void UsingsOfPlaceAreWrittenOnce(bool isInNamespace, string expected)
+    {
+        UsingInfo[] usings =
+        [
+            new("using global::B;", true),
+            new("using global::A;", false),
+            new("using global::C;", true),
+            new("using global::B;", false),
+            new("using global::C;", true),
+            new("using global::A;", false)
+        ];
+
+        Assert.Equal(expected, Build(x => x.Usings(usings, isInNamespace)));
+        Assert.Equal(string.Empty, Build(static x => x.Usings([], false)));
     }
 
     [Theory]

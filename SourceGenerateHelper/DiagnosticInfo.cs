@@ -5,13 +5,14 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
 internal sealed record LocationInfo(string FilePath, TextSpan TextSpan, LinePositionSpan LineSpan)
 {
     public SyntaxTree? FindTree(Compilation compilation)
     {
-        foreach (var tree in compilation.SyntaxTrees)
+        foreach (var tree in ((CSharpCompilation)compilation).SyntaxTrees)
         {
             if (String.Equals(tree.FilePath, FilePath, StringComparison.Ordinal))
             {

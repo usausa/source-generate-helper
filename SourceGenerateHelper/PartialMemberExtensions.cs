@@ -1,7 +1,5 @@
 namespace SourceGenerateHelper;
 
-using System;
-using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Text;
 
@@ -42,10 +40,7 @@ internal static class PartialMemberExtensions
         }
         else
         {
-            foreach (var typeParameter in method.TypeParameters)
-            {
-                AppendConstraintClause(builder, typeParameter);
-            }
+            AppendConstraintClauses(builder, method.TypeParameters);
         }
 
         return builder.ToString();
@@ -119,46 +114,73 @@ internal static class PartialMemberExtensions
         }
     }
 
+    public static string GetConstraintClauses(this ImmutableArray<ITypeParameterSymbol> typeParameters)
+    {
+        if (typeParameters.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder();
+        AppendConstraintClauses(builder, typeParameters);
+        return builder.ToString();
+    }
+
+    private static void AppendConstraintClauses(StringBuilder builder, ImmutableArray<ITypeParameterSymbol> typeParameters)
+    {
+        foreach (var typeParameter in typeParameters)
+        {
+            AppendConstraintClause(builder, typeParameter);
+        }
+    }
+
     private static void AppendConstraintClause(StringBuilder builder, ITypeParameterSymbol typeParameter)
     {
-        var constraints = new List<string>();
+        var start = builder.Length;
         if (typeParameter.HasReferenceTypeConstraint)
         {
-            constraints.Add(typeParameter.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.Annotated ? "class?" : "class");
+            AppendConstraint(typeParameter.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.Annotated ? "class?" : "class");
         }
         else if (typeParameter.HasUnmanagedTypeConstraint)
         {
-            constraints.Add("unmanaged");
+            AppendConstraint("unmanaged");
         }
         else if (typeParameter.HasValueTypeConstraint)
         {
-            constraints.Add("struct");
+            AppendConstraint("struct");
         }
         else if (typeParameter.HasNotNullConstraint)
         {
-            constraints.Add("notnull");
+            AppendConstraint("notnull");
         }
 
-        for (var i = 0; i < typeParameter.ConstraintTypes.Length; i++)
+        foreach (var type in typeParameter.ConstraintTypes)
         {
-            constraints.Add(typeParameter.ConstraintTypes[i]
-                .WithNullableAnnotation(typeParameter.ConstraintNullableAnnotations[i])
-                .ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable));
+            AppendConstraint(type.ToDisplayString(SymbolDisplayFormats.FullyQualifiedNullable));
         }
 
         if (typeParameter.HasConstructorConstraint)
         {
-            constraints.Add("new()");
+            AppendConstraint("new()");
         }
 
         if (typeParameter.AllowsRefLikeType)
         {
-            constraints.Add("allows ref struct");
+            AppendConstraint("allows ref struct");
         }
 
-        if (constraints.Count > 0)
+        void AppendConstraint(string constraint)
         {
-            builder.Append(" where ").Append(CSharpIdentifier.EscapeTypeName(typeParameter.Name)).Append(" : ").Append(String.Join(", ", constraints));
+            if (builder.Length == start)
+            {
+                builder.Append(" where ").Append(CSharpIdentifier.EscapeTypeName(typeParameter.Name)).Append(" : ");
+            }
+            else
+            {
+                builder.Append(", ");
+            }
+
+            builder.Append(constraint);
         }
     }
 }

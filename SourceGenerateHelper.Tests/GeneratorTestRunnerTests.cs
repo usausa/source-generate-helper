@@ -1,6 +1,7 @@
 namespace SourceGenerateHelper.Tests;
 
 using System.Reflection;
+using System.Runtime.Loader;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
@@ -268,7 +269,6 @@ public sealed class GeneratorTestRunnerTests
             var (_, compilation) = runner
                 .WithReference(new LocatedAssembly(path))
                 .WithReference(new LocatedAssembly(path))
-                .WithReference(new LocatedAssembly(string.Empty))
                 .WithReference(typeof(object).Assembly)
                 .CreateDriver(TargetSource);
 
@@ -280,6 +280,41 @@ public sealed class GeneratorTestRunnerTests
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public void WhenAssemblyHasNoFileThenReferenceThrows()
+    {
+        var runner = GeneratorTestRunner.For<MarkerGenerator>();
+        var library = runner.WithAssemblyName("Library").Run("public class Referenced { }").LoadAssembly();
+
+        Assert.Contains("CreateReference()", Assert.Throws<ArgumentException>(() => runner.WithReference(library)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenResultsAreReferencedThenSourceUsesTheirTypes()
+    {
+        var problems = GeneratorTestRunner.For<MarkerGenerator>()
+            .WithReference(GeneratorTestRunner.For<MarkerGenerator>().WithAssemblyName("First").Run("public class First { }").CreateReference())
+            .WithReference(GeneratorTestRunner.For<MarkerGenerator>().WithAssemblyName("Second").Run("public class Second { }").CreateReference())
+            .GetProblems("public class User { public First First { get; } = new(); public Second Second { get; } = new(); }");
+
+        Assert.Empty(problems);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhenResultIsReferencedThenSourceUsesItsType(bool asProject)
+    {
+        var library = GeneratorTestRunner.For<MarkerGenerator>().WithAssemblyName("Library").Run("public class Referenced { }");
+
+        var result = GeneratorTestRunner.For<MarkerGenerator>()
+            .WithReference(asProject ? library.OutputCompilation.ToMetadataReference() : library.CreateReference())
+            .Run("public class User { public Referenced Value { get; } = new(); }");
+
+        Assert.Empty(result.Problems);
+        Assert.Equal("Library", result.OutputCompilation.GetTypeByMetadataName("Referenced")!.ContainingAssembly.Name);
     }
 
     // ------------------------------------------------------------
@@ -311,6 +346,147 @@ public sealed class GeneratorTestRunnerTests
         Assert.Contains("// value=none", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void WhenSourceIsOfOtherGeneratorThenGeneratorDoesNotSeeIt()
+    {
+        var result = new GeneratorTestRunner(new TypeCountGenerator())
+            .WithGeneratedSource("public class Made { }")
+            .WithGeneratedSource("public class Other { }")
+            .Run("public class User { public Made Value { get; } = new(); public Other Item { get; } = new(); }");
+
+        Assert.Empty(result.Problems);
+        Assert.Equal("// Made=False", result.SingleGeneratedSource);
+        Assert.DoesNotContain("class Made", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenSourceIsOfOtherGeneratorThenItIsNotInIncrementalResult()
+    {
+        var result = new GeneratorTestRunner(new TwoOutputsGenerator()).WithGeneratedSource("public class Made { }").WithTracking().RunIncremental(UnrelatedSource, "public class Added { }");
+
+        Assert.Equal(2, result.OutputReasons.Count);
+        Assert.Single(result.StepReasons("SourceOutput"));
+        Assert.DoesNotContain("class Made", result.SecondGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenStepIsOfOtherGeneratorThenItIsNotTracked()
+    {
+        var result = new GeneratorTestRunner(new OptionGenerator()).WithGeneratedSource("public class Made { }").WithTracking().RunIncremental(TargetSource, UnrelatedSource);
+
+        Assert.Contains(result.FirstResult.Results, static x => x.TrackedSteps.ContainsKey("Compilation"));
+        Assert.Contains(result.SecondResult.Results, static x => x.TrackedSteps.ContainsKey("Compilation"));
+        Assert.Throws<InvalidOperationException>(() => result.StepReasons("Compilation"));
+    }
+
+    [Theory]
+    [InlineData("public class Made { public string? Name { get; set; } }", "CS8669")]
+    [InlineData("#nullable enable\npublic class Made { public string Name { get; set; } }", "CS8618")]
+    [InlineData("public class Made { private int value; }", "CS0169")]
+    public void WhenSourceOfOtherGeneratorWarnsThenItIsNotProblem(string source, string id)
+    {
+        var result = new GeneratorTestRunner(new TypeCountGenerator()).WithGeneratedSource(source).Run(UnrelatedSource);
+
+        Assert.Equal([id], result.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken).Where(static x => x.Severity == DiagnosticSeverity.Warning).Select(static x => x.Id));
+        Assert.Empty(result.Problems);
+        Assert.NotNull(result.LoadAssembly().GetType("Made"));
+    }
+
+    [Fact]
+    public void WhenSourceOfOtherGeneratorHasErrorThenItIsProblem()
+    {
+        var problems = new GeneratorTestRunner(new TypeCountGenerator()).WithGeneratedSource("public class Made : Missing { }").GetProblems(UnrelatedSource);
+
+        Assert.Equal(["CS0246"], problems.Select(static x => x.Id));
+    }
+
+    [Fact]
+    public void WhenSourcesOfOtherGeneratorHaveFileTypeThenTheyCompile()
+    {
+        var problems = new GeneratorTestRunner(new TypeCountGenerator())
+            .WithGeneratedSource("file class Local { }")
+            .WithGeneratedSource("file class Local { }")
+            .GetProblems(UnrelatedSource);
+
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void WhenImplementationIsDisabledThenSourceOfOtherGeneratorRemains()
+    {
+        var problems = new GeneratorTestRunner(new TwoOutputsGenerator())
+            .WithGeneratedSource("public class Made { }")
+            .WithDisabledOutputs(IncrementalGeneratorOutputKind.Implementation)
+            .GetProblems("public class User { public Made Value { get; } = new(); }");
+
+        Assert.Empty(problems);
+    }
+
+    // ------------------------------------------------------------
+    // Execution
+    // ------------------------------------------------------------
+
+    [Fact]
+    public void WhenOutputIsValidThenAssemblyIsLoaded()
+    {
+        var assembly = GeneratorTestRunner.For<MarkerGenerator>().Run("public static class Program { public static string Run() => \"ok\"; }").LoadAssembly();
+
+        Assert.Equal("ok", assembly.GetType("Program")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void WhenContextIsGivenThenAssembliesAreLoadedTogether()
+    {
+        var context = new AssemblyLoadContext(null, isCollectible: true);
+        var library = GeneratorTestRunner.For<MarkerGenerator>().WithAssemblyName("Library").Run("public static class Referenced { public static string Text => \"ok\"; }");
+        library.LoadAssembly(context);
+
+        var assembly = GeneratorTestRunner.For<MarkerGenerator>()
+            .WithReference(library.CreateReference())
+            .Run("public static class Program { public static string Run() => Referenced.Text; }")
+            .LoadAssembly(context);
+
+        Assert.Equal("ok", assembly.GetType("Program")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void WhenContextIsNotGivenThenAssemblyIsCollectible()
+    {
+        var result = GeneratorTestRunner.For<MarkerGenerator>().Run(UnrelatedSource);
+
+        var assembly = result.LoadAssembly();
+
+        Assert.True(assembly.IsCollectible);
+        Assert.NotSame(assembly, result.LoadAssembly());
+    }
+
+    [Fact]
+    public void WhenGeneratorReportsThenLoadAndReferenceThrow()
+    {
+        var result = GeneratorTestRunner.For<MarkerGenerator>().Run(AttributeOnly + "[Marker] public class Invalid { }");
+
+        Assert.Contains("TST0001", Assert.Throws<InvalidOperationException>(() => result.LoadAssembly()).Message, StringComparison.Ordinal);
+        Assert.Contains("TST0001", Assert.Throws<InvalidOperationException>(result.CreateReference).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenSourceHasErrorThenLoadAndReferenceThrow()
+    {
+        var result = GeneratorTestRunner.For<MarkerGenerator>().Run("public class User { public Missing Value; }");
+
+        Assert.Contains("CS0246", Assert.Throws<InvalidOperationException>(() => result.LoadAssembly()).Message, StringComparison.Ordinal);
+        Assert.Contains("CS0246", Assert.Throws<InvalidOperationException>(result.CreateReference).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenGeneratedFileWarnsThenLoadAndReferenceThrow()
+    {
+        var result = new GeneratorTestRunner(new WarningGenerator()).Run(TargetSource);
+
+        Assert.Contains("CS0168", Assert.Throws<InvalidOperationException>(() => result.LoadAssembly()).Message, StringComparison.Ordinal);
+        Assert.Contains("CS0168", Assert.Throws<InvalidOperationException>(result.CreateReference).Message, StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------
     // Output
     // ------------------------------------------------------------
@@ -333,6 +509,39 @@ public sealed class GeneratorTestRunnerTests
             .Run(TargetSource);
 
         Assert.Contains(result.CompilationErrors, static x => x.Id == "CS5001");
+    }
+
+    [Fact]
+    public void WhenOutputIsDisabledThenOnlyOtherOutputIsGenerated()
+    {
+        var runner = new GeneratorTestRunner(new TwoOutputsGenerator());
+
+        Assert.Equal(["Implementation.g.cs", "Source.g.cs"], GetHintNames(runner));
+        Assert.Equal(["Source.g.cs"], GetHintNames(runner.WithDisabledOutputs(IncrementalGeneratorOutputKind.Implementation)));
+        Assert.Equal(["Implementation.g.cs"], GetHintNames(runner.WithDisabledOutputs(IncrementalGeneratorOutputKind.Source)));
+        Assert.Equal(["Implementation.g.cs", "Source.g.cs"], GetHintNames(runner.WithDisabledOutputs(IncrementalGeneratorOutputKind.None)));
+
+        static IEnumerable<string> GetHintNames(GeneratorTestRunner runner) =>
+            runner.Run(UnrelatedSource).GeneratedSources.Keys.Order(StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public void WhenOutputIsDisabledThenSourceThatNeedsItHasProblem()
+    {
+        const string source = "public static class User { public static object[] Get() => [new Visible(), new Hidden()]; }";
+        var runner = new GeneratorTestRunner(new TwoOutputsGenerator());
+
+        Assert.Empty(runner.GetProblems(source));
+        Assert.Equal(["CS0246"], runner.WithDisabledOutputs(IncrementalGeneratorOutputKind.Implementation).GetProblems(source).Select(static x => x.Id));
+    }
+
+    [Fact]
+    public void WhenOutputIsDisabledThenItsReasonIsNotCollected()
+    {
+        var runner = new GeneratorTestRunner(new TwoOutputsGenerator()).WithTracking();
+
+        Assert.Equal(2, runner.RunIncremental(UnrelatedSource, "public class Added { }").OutputReasons.Count);
+        Assert.Single(runner.WithDisabledOutputs(IncrementalGeneratorOutputKind.Implementation).RunIncremental(UnrelatedSource, "public class Added { }").OutputReasons);
     }
 
     // ------------------------------------------------------------
@@ -698,6 +907,22 @@ public sealed class GeneratorTestRunnerTests
                 production.AddSource($"{name}.g.cs", SourceText.From($"// generated for {name}", Encoding.UTF8));
             });
         }
+    }
+
+    internal sealed class TwoOutputsGenerator : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            context.RegisterSourceOutput(context.CompilationProvider, static (production, _) => production.AddSource("Source.g.cs", "public class Visible { }"));
+            context.RegisterImplementationSourceOutput(context.CompilationProvider, static (production, _) => production.AddSource("Implementation.g.cs", "public class Hidden { }"));
+        }
+    }
+
+    internal sealed class TypeCountGenerator : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context) =>
+            context.RegisterSourceOutput(context.CompilationProvider, static (production, compilation) =>
+                production.AddSource("Count.g.cs", SourceText.From($"// Made={compilation.GetTypeByMetadataName("Made") is not null}", Encoding.UTF8)));
     }
 
     internal sealed class SameTextGenerator : IIncrementalGenerator
